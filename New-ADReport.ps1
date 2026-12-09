@@ -997,10 +997,58 @@ function New-SvgPill
     $f -f [int]($X - $w / 2), [int]($Y - 10), $w, [int]$X, [int]($Y + 4), (Protect-Html $Text)
 }
 
-# Функция оборачивает фигуры в svg с полями вокруг заданной области
+# Функция рисует легенду строками над схемой. Пункт: вид (box — блок, site — рамка сайта, line — линия),
+# класс, подпись и необязательный маркер стрелки. Возвращает разметку и высоту
+function New-SvgLegend
+{
+    param([object[]]$Items, [double]$X, [double]$Y, [double]$Width)
+    $parts = [System.Collections.Generic.List[string]]::new()
+    $cx = $X + 12
+    $cy = $Y + 20
+    foreach ($item in $Items)
+    {
+        $kind, $cls, $text = $item[0..2]
+        $marker = if ($item.Count -gt 3) { $item[3] } else { '' }
+        $sample = if ($kind -eq 'line') { 40 } else { 28 }
+        $w = $sample + 10 + 7 * $text.Length + 24
+        if ($cx -gt $X + 12 -and $cx + $w -gt $X + $Width)
+        {
+            $cx = $X + 12
+            $cy += 26
+        }
+        $sx = [int]$cx
+        $sy = [int]$cy
+        switch ($kind)
+        {
+            'line' { $parts.Add(('<path class="e {0}" {1} d="M{2} {3} H{4}"/>' -f $cls, $marker, $sx, $sy, ($sx + $sample))) }
+            'site' { $parts.Add(('<g class="site"><rect x="{0}" y="{1}" width="{2}" height="18" rx="5"/></g>' -f $sx, ($sy - 9), $sample)) }
+            default { $parts.Add(('<g class="node {0}"><rect x="{1}" y="{2}" width="{3}" height="18" rx="5"/></g>' -f $cls, $sx, ($sy - 9), $sample)) }
+        }
+        $parts.Add(('<text class="lg" x="{0}" y="{1}">{2}</text>' -f ($sx + $sample + 10), ($sy + 4), (Protect-Html $text)))
+        $cx += $w
+    }
+    $h = [int]($cy - $Y + 18)
+    $f = '<g class="legend"><rect class="lgbox" x="{0}" y="{1}" width="{2}" height="{3}" rx="8"/>{4}</g>'
+    @(($f -f [int]$X, [int]$Y, [int]$Width, $h, ($parts -join '')), $h)
+}
+
+# Функция оборачивает фигуры в svg с полями вокруг заданной области; легенда встаёт строкой над схемой
 function New-SvgFrame
 {
-    param([double]$X0, [double]$Y0, [double]$X1, [double]$Y1, [string]$Body)
+    param([double]$X0, [double]$Y0, [double]$X1, [double]$Y1, [string]$Body, [object[]]$Legend)
+    $legendSvg = ''
+    if ($Legend)
+    {
+        # Большая схема ужимается в окне сильнее, поэтому легенда растёт вместе с ней и остаётся читаемой
+        $legendW = [math]::Max(500, $X1 - $X0)
+        $k = [math]::Max(1, $legendW / 1100)
+        $legendSvg, $legendH = New-SvgLegend $Legend 0 0 ($legendW / $k)
+        $shift = [int]($Y0 - 24 - $legendH * $k)
+        $f = '<g transform="translate({0} {1}) scale({2})">{3}</g>'
+        $legendSvg = $f -f [int]$X0, $shift, ([math]::Round($k, 2)).ToString([cultureinfo]::InvariantCulture), $legendSvg
+        $Y0 = $shift
+        $X1 = [math]::Max($X1, $X0 + $legendW)
+    }
     $left = [int]($X0 - 30)
     $top  = [int]($Y0 - 30)
     $vw   = [int]($X1 + 30 - $left)
@@ -1017,19 +1065,19 @@ function New-SvgFrame
         $top -= [int]((300 - $vh) / 2)
         $vh = 300
     }
-    $f = '<svg class="d" viewBox="{0} {1} {2} {3}" data-w="{2}" data-h="{3}" preserveAspectRatio="xMidYMid meet">{4}</svg>'
-    $f -f $left, $top, $vw, $vh, $Body
+    $f = '<svg class="d" viewBox="{0} {1} {2} {3}" data-w="{2}" data-h="{3}" preserveAspectRatio="xMidYMid meet">{4}{5}</svg>'
+    $f -f $left, $top, $vw, $vh, $legendSvg, $Body
 }
 
 # Функция строит svg по координатам центров узлов одного размера
 function New-Svg
 {
-    param([hashtable]$Pos, [int]$Width, [int]$Height, [string]$Body)
+    param([hashtable]$Pos, [int]$Width, [int]$Height, [string]$Body, [object[]]$Legend)
     $xs = $Pos.Values | ForEach-Object { $_[0] } | Measure-Object -Minimum -Maximum
     $ys = $Pos.Values | ForEach-Object { $_[1] } | Measure-Object -Minimum -Maximum
     $halfW = $Width / 2
     $halfH = $Height / 2
-    New-SvgFrame ($xs.Minimum - $halfW) ($ys.Minimum - $halfH) ($xs.Maximum + $halfW) ($ys.Maximum + $halfH) $Body
+    New-SvgFrame ($xs.Minimum - $halfW) ($ys.Minimum - $halfH) ($xs.Maximum + $halfW) ($ys.Maximum + $halfH) $Body $Legend
 }
 
 # Функция расставляет узлы по эллипсу
@@ -1168,21 +1216,34 @@ function New-ForestSvg
         '<path class="e" d="M{0} {1} C{0} {2} {3} {2} {3} {4}"><title>{5}</title></path>' -f $a[0], $y1, $m, $b[0], $y2, $tip
     }
 
-    # Корни других деревьев леса связаны с корнем леса дугой поверх ряда
+    # Корни других деревьев стоят в одном ряду с корнем леса. Соседний связан прямой линией между боковыми
+    # кромками, дальние — дугами от правой кромки корня, каждая следующая выше: линии не идут сквозь блоки
+    $k = 0
     $arcs =
     foreach ($r in $roots)
     {
         if ($r -eq $Snap.Root -or -not $pos.ContainsKey($Snap.Root)) { continue }
         $a = $pos[$Snap.Root]
         $b = $pos[$r]
-        $y = [int]($a[1] - $boxH / 2)
         $tip = Protect-Html ('{0} ⇄ {1} · другое дерево леса' -f $Snap.Root, $r)
-        $f = '<path class="e tree" d="M{0} {1} C{0} {2} {3} {2} {3} {1}"><title>{4}</title></path>'
-        $f -f ($a[0] + 40), $y, ($y - 60), ($b[0] - 40), $tip
+        if (-not $k)
+        {
+            $f = '<path class="e tree" d="M{0} {1} H{2}"><title>{3}</title></path>'
+            $f -f [int]($a[0] + $boxW / 2), $a[1], [int]($b[0] - $boxW / 2), $tip
+        }
+        else
+        {
+            $x1 = [int]($a[0] + $boxW / 2 - 16)
+            $y1 = [int]($a[1] - $boxH / 2)
+            $lift = $y1 - 24 - 18 * $k
+            $f = '<path class="e tree" d="M{0} {1} V{2} H{3} V{1}"><title>{4}</title></path>'
+            $f -f $x1, $y1, $lift, [int]$b[0], $tip
+        }
+        $k++
     }
 
     # Доверия: к листу — вниз от домена, к ряду над корнем — вверх, остальные — дугой сбоку
-    $topIndex = 0
+    $topOrder = @($top | Sort-Object -Property { $pos["^$_"][0] })
     $trustEdges =
     foreach ($t in $ext)
     {
@@ -1192,10 +1253,11 @@ function New-ForestSvg
         $a = $pos[$t.From]
         if ($top.Contains($t.To) -and $t.From -eq $Snap.Root)
         {
-            # Точки выхода распределены по верхней кромке корня
+            # Точки выхода идут по верхней кромке корня в том же порядке слева направо, что и блоки над ним:
+            # так линии не перекрещиваются
             $b = $pos["^$($t.To)"]
-            $sx = [int]($a[0] - $boxW / 2 + $boxW * ($topIndex + 1) / ($top.Count + 1))
-            $topIndex++
+            $rank = [array]::IndexOf($topOrder, $t.To)
+            $sx = [int]($a[0] - $boxW / 2 + $boxW * ($rank + 1) / ($top.Count + 1))
             $y1 = [int]($a[1] - $boxH / 2)
             $y2 = [int]($b[1] + $extH / 2)
             $m = [int](($y1 + $y2) / 2)
@@ -1246,8 +1308,12 @@ function New-ForestSvg
     $xs = $pos.Values | ForEach-Object { $_[0] } | Measure-Object -Minimum -Maximum
     $ys = $pos.Values | ForEach-Object { $_[1] } | Measure-Object -Minimum -Maximum
     $y0 = [math]::Min($ys.Minimum - $extH / 2, -$boxH / 2 - 70)
+    $legend =
+        @('box', 'root', 'корень леса'), @('box', '', 'домен леса'), @('box', 'ext', 'другой лес или внешний домен'),
+        @('line', '', 'родитель — дочерний домен'), @('line', 'tree', 'другое дерево этого леса'),
+        @('line', 't', 'доверие, стрелка — к тому, кому доверяют', 'marker-end="url(#m3)"')
     $body = @($edges) + @($arcs) + @($trustEdges) + @($nodes) + @($extNodes)
-    New-SvgFrame ($xs.Minimum - $boxW / 2) $y0 ($xs.Maximum + $boxW / 2) ($ys.Maximum + $boxH / 2) ($body -join '')
+    New-SvgFrame ($xs.Minimum - $boxW / 2) $y0 ($xs.Maximum + $boxW / 2) ($ys.Maximum + $boxH / 2) ($body -join '') $legend
 }
 
 # Функция строит дерево сайтов по связям: корень — сайт в центре сети (меньше всего шагов до самого дальнего),
@@ -1508,15 +1574,15 @@ function New-SitesSvg
         New-SvgBox $pos[$s.Name][0] $pos[$s.Name][1] $boxW $boxH @((Get-Short $s.Name 22), $info) $cls $tip
     }
 
-    $legend = ''
-    if ($common -and $Snap.Links.Count -gt 12)
-    {
-        $legend = '<text class="lbl" x="{0}" y="{1}">Связи без подписи: стоимость и частота {2}</text>' -f [int](-$boxW / 2), [int](($pos.Values | ForEach-Object { $_[1] } | Measure-Object -Minimum).Minimum - $boxH / 2 - 16), (Protect-Html $common.Name)
-    }
+    $linkText = 'связь сайтов'
+    if ($common -and $Snap.Links.Count -gt 12) { $linkText = 'связь сайтов, без подписи — {0}' -f $common.Name }
     $xs = $pos.Values | ForEach-Object { $_[0] } | Measure-Object -Minimum -Maximum
     $ys = $pos.Values | ForEach-Object { $_[1] } | Measure-Object -Minimum -Maximum
-    $body = @($links) + @($nodes) + @($aloneLabel, $legend)
-    New-SvgFrame ($xs.Minimum - $boxW / 2) ($ys.Minimum - $boxH / 2 - 30) ($xs.Maximum + $boxW / 2) ($ys.Maximum + $boxH / 2) ($body -join '')
+    $keys =
+        @('box', 'root', 'центральный сайт'), @('box', '', 'сайт с DC'), @('box', 'empty', 'сайт без DC'),
+        @('box', 'warn', 'сайт без подсетей'), @('line', 'x', $linkText), @('line', 'x alt', 'связь вне дерева или общая связь трёх и более сайтов')
+    $body = @($links) + @($nodes) + @($aloneLabel)
+    New-SvgFrame ($xs.Minimum - $boxW / 2) ($ys.Minimum - $boxH / 2 - 30) ($xs.Maximum + $boxW / 2) ($ys.Maximum + $boxH / 2) ($body -join '') $keys
 }
 
 # Функция рисует схему репликации: рамки сайтов с DC, разложенные по дереву связей сайтов.
@@ -1753,14 +1819,18 @@ function New-ReplSvg
         $tip = "{0}`n{1}`n{2}`n{3}" -f $dc.Name, $dc.Site, $dc.IP, $dc.OS
         New-SvgBox $pos[$dc.Short][0] $pos[$dc.Short][1] $boxW $boxH @($dc.Short, (Get-Short $state 22)) $cls $tip
     }
+    $legend =
+        @('site', '', 'сайт'), @('box', '', 'DC'), @('box', 'bad', 'DC недоступен или с ошибками репликации'),
+        @('line', '', 'соединение внутри сайта', 'marker-end="url(#m1)"'), @('line', 'x', 'соединения между сайтами'),
+        @('line', 'x alt', 'связь сайтов без соединений DC'), @('line', 't', 'соединения в обход связей сайтов')
     $body = @($wires) + @($extra) + @($frames) + @($inner) + @($nodes)
-    New-SvgFrame 0 0 $right $bottom ($body -join '')
+    New-SvgFrame 0 0 $right $bottom ($body -join '') $legend
 }
 
 # Функция рисует дерево из узлов с полями Id, Parent, Lines и Cls
 function New-TreeSvg
 {
-    param([object[]]$Nodes, [int]$Width, [int]$Height)
+    param([object[]]$Nodes, [int]$Width, [int]$Height, [object[]]$Legend)
     $byId = @{}
     foreach ($n in $Nodes)
     {
@@ -1816,7 +1886,7 @@ function New-TreeSvg
     {
         New-SvgBox $pos[$n.Id][0] $pos[$n.Id][1] $Width $Height $n.Lines $n.Cls
     }
-    New-Svg $pos $Width $Height ((@($edges) + @($boxes)) -join '')
+    New-Svg $pos $Width $Height ((@($edges) + @($boxes)) -join '') $Legend
 }
 
 # Функция рисует иерархию центров сертификации
@@ -1855,7 +1925,8 @@ function New-CaSvg
         $lines = (Get-Short (Get-CnName $issuer) 30), 'нет в AD', '', ''
         [pscustomobject]@{ Id=$issuer; Parent=$null; Lines=$lines; Cls='ext' }
     }
-    New-TreeSvg (@($nodes) + @($extNodes)) 250 94
+    $legend = @('box', 'root', 'корневой CA'), @('box', '', 'выдающий CA'), @('box', 'ext', 'издатель вне AD'), @('box', 'bad', "сертификат истекает за $CaDays дней или истёк")
+    New-TreeSvg (@($nodes) + @($extNodes)) 250 94 $legend
 }
 
 # Функция рисует организацию Exchange: DAG и серверы
@@ -1884,7 +1955,8 @@ function New-ExchangeSvg
         $lines = $s.Name, (Get-Short $ver 32), (Get-Short $s.Site 30)
         [pscustomobject]@{ Id="srv:$($s.Name)"; Parent=$parent; Lines=$lines; Cls=$cls }
     }
-    New-TreeSvg (@($orgNode) + @($dagNodes) + @($srvNodes)) 230 76
+    $legend = @('box', 'root', 'организация'), @('box', '', 'DAG или сервер'), @('box', 'bad', 'версия без поддержки')
+    New-TreeSvg (@($orgNode) + @($dagNodes) + @($srvNodes)) 230 76 $legend
 }
 
 #endregion Схемы
@@ -2271,11 +2343,11 @@ function New-DiagramCards
 
     $diagrams =
     @(
-        @('Лес и доверия', 'Синяя рамка: корень леса. Оранжевый пунктир: доверия с другими лесами и доменами, стрелка указывает, кому доверяют.', $forestSvg),
-        @('Сайты и связи', 'В центре — главный сайт, ветки — регионы. На линиях: стоимость и интервал, если они отличаются от обычных. Пунктирная рамка: сайт без DC, жёлтая: без подсетей. Наведите на сайт для списка подсетей.', $sitesSvg),
-        @('Репликация', 'Рамки: сайты по веткам связей. Стрелки внутри сайта: соединения между DC; синие линии: соединения между сайтами, пунктир — нет соединений DC. Красная рамка: проблемы. Наведите на линию для списка соединений.', $replSvg),
-        @('Центр сертификации', "Иерархия CA из AD. Красная рамка: сертификат CA истёк или истекает за $CaDays дней.", $caSvg),
-        @('Exchange', 'Организация, DAG и серверы. Красная рамка: версия без поддержки (всё, кроме Exchange SE).', $exchangeSvg)
+        @('Лес и доверия', 'Домены леса по деревьям и доверия с другими лесами и доменами. Наведите на линию для подробностей.', $forestSvg),
+        @('Сайты и связи', 'В центре — главный сайт, ветки — регионы. На линиях: стоимость и интервал, если они отличаются от обычных. Наведите на сайт для списка подсетей.', $sitesSvg),
+        @('Репликация', 'Сайты по веткам связей и DC в них. Наведите на линию между сайтами для списка соединений.', $replSvg),
+        @('Центр сертификации', 'Иерархия CA из AD.', $caSvg),
+        @('Exchange', 'Организация, DAG и серверы. Без поддержки — все версии, кроме Exchange SE.', $exchangeSvg)
     )
     $html =
     foreach ($dia in $diagrams)
@@ -2757,7 +2829,7 @@ function New-SummaryHtml
 <div class="chips">$chips</div>
 $($body -join "`n")
 <footer>Исходные данные: <a href="data.json">data.json</a></footer>
-</main><div id="lb" hidden><div></div></div><script>$PageJs</script></body></html>
+</main><div id="lb" hidden><div></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид · <b>Esc</b> или щелчок вне схемы — закрыть</p></div><script>$PageJs</script></body></html>
 "@
 }
 
@@ -2826,6 +2898,7 @@ svg.d { width: 100%; height: 100%; display: block; }
 .d .node rect { fill: var(--card); stroke: var(--mute); stroke-width: 1.5; }
 .d .root rect { stroke: var(--s1); stroke-width: 2.5; } .d .ext rect { stroke: var(--s2); stroke-dasharray: 6 4; }
 .d .bad rect { stroke: var(--bad); stroke-width: 2.5; } .d .bad text.s { fill: var(--bad); } .d .empty rect { stroke-dasharray: 5 4; }
+.d .lgbox { fill: var(--page); stroke: var(--line); } .d text.lg { text-anchor: start; fill: var(--ink2); font-size: 12px; }
 .d text.lbl { text-anchor: start; fill: var(--ink2); font-size: 13px; font-weight: 600; } .d .e.alt { stroke-dasharray: 8 5; }
 .d .warn rect { stroke: var(--warn); stroke-width: 2.5; }
 .d text { text-anchor: middle; fill: var(--ink); font: 12px "Segoe UI", sans-serif; } .d text.h { font-weight: 600; font-size: 14px; }
@@ -2872,9 +2945,10 @@ td .fold summary { padding: 0; }
 .priv summary, .priv .row, .priv .hd { grid-template-columns: minmax(150px, 1fr) var(--cols); min-width: max-content; }
 .ou.priv { overflow-x: auto; } .priv .hd span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { color: var(--s1); }
-#lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9; padding: 2vh 2vw; }
-#lb > div { width: 100%; height: 100%; box-sizing: border-box; background: var(--card); border-radius: 12px; padding: 16px; cursor: grab; overflow: hidden; }
-#lb > div:active { cursor: grabbing; } #lb::after { content: 'Колесо — масштаб, перетаскивание — сдвиг, щелчок — исходный вид, Esc — закрыть'; position: fixed; bottom: 6px; left: 0; right: 0; text-align: center; color: #ddd; font-size: 12px; }
+#lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9; padding: 2vh 2vw; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; }
+#lb .hint { margin: 0; align-self: center; padding: 6px 16px; border-radius: 16px; background: var(--card); color: var(--ink); font-size: 14px; }
+#lb > div { width: 100%; flex: 1; min-height: 0; box-sizing: border-box; background: var(--card); border-radius: 12px; padding: 16px; cursor: grab; overflow: hidden; }
+#lb > div:active { cursor: grabbing; }
 #lb[hidden] { display: none; }
 @media (max-width: 600px) { .dias, .two, .svc { grid-template-columns: 1fr; } .dia > div { height: 260px; } }
 '@
