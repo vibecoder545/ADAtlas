@@ -158,6 +158,19 @@ Invoke-Check 'Холдинг: отчёт' `
     $html = New-SummaryHtml $Big
     Assert-True ($html -match 'id="gpo"') 'Нет раздела GPO'
     Assert-True ($html -match 'Контроллеры недоступны') 'Нет замечания о недоступном DC'
+
+    # Схемы: у каждой своя легенда, увеличенный вид с кнопкой закрытия и подсказкой
+    $svgCount = ([regex]::Matches($html, '<figure class="dia card">')).Count
+    $legendCount = ([regex]::Matches($html, '<ul class="lgd">')).Count
+    Assert-True ($svgCount -eq 5) "Ожидалось 5 схем: $svgCount"
+    Assert-True ($legendCount -eq $svgCount) "Легенд $legendCount на $svgCount схем"
+    Assert-True ($html -match '<button class="close"') 'Нет кнопки закрытия увеличенной схемы'
+    Assert-True ($html -match '<p class="hint">') 'Нет подсказки управления'
+
+    # Свёрнутые по умолчанию блоки и колонки замечаний
+    Assert-True ($html -match 'class="card osc"><div class="head">.*?<details class="fold"><summary>Все ОС') 'Блок ОС не свёрнут'
+    Assert-True ($html -match 'class="card privc"') 'Нет блока привилегированных групп'
+    Assert-True (-not ($html -match '<details open[^>]*><summary>Все ОС')) 'Блок ОС раскрыт'
     $html | Set-Content -Path (Join-Path -Path $OutPath -ChildPath 'big.html') -Encoding UTF8
 }
 
