@@ -10,8 +10,8 @@
         Название:       Test-Report.ps1
         Автор:          Vibe Coder
         Организация:
-        Изменен:        09.12.2026
-        Версия:         1.0.0
+        Изменен:        10.12.2026
+        Версия:         1.1.0
     ===========================================================================
 #>
 
@@ -111,8 +111,26 @@ Invoke-Check 'Холдинг: сбор' `
     $script:Big = Get-AdSnapshot -Params @{ Server='holding.local' } -Cred @{} 3>$null
     $names = @($Big.Domains | ForEach-Object -MemberName Name)
     Assert-True ($names.Count -eq 7) "Ожидалось 7 доменов без недоступного dmz: $($names -join ', ')"
-    Assert-True (@($Big.Down) -contains 'EU-DC05') 'Недоступный DC не найден'
-    Assert-True ($Big.Fail['RU-DC05'] -eq 7) 'Ошибки репликации RU-DC05 не найдены'
+    Assert-True (@($Big.Down) -contains 'eu-dc05.eu.holding.local') 'Недоступный DC не найден'
+    Assert-True ($Big.Fail['ru-dc05.ru.holding.local'] -eq 7) 'Ошибки репликации RU-DC05 не найдены'
+
+    # DC01 есть и в retail, и в shop: ошибки одного не должны достаться другому
+    Assert-True ($Big.Fail['dc01.retail.local'] -eq 3) 'Ошибки репликации DC01 в retail.local не найдены'
+    Assert-True (-not $Big.Fail.ContainsKey('dc01.shop.retail.local')) 'Ошибки DC01 из retail.local приписаны DC01 из shop'
+    $shopConn = @($Big.Conns | Where-Object { $_.To -eq 'dc01.shop.retail.local' -or $_.From -eq 'dc01.shop.retail.local' })
+    Assert-True ($shopConn.Count -gt 0) 'Соединения DC01 из shop.retail.local потеряны'
+
+    # Отказ в доступе к репликации — не недоступность: DC отвечает по ADWS
+    Assert-True (@($Big.NoRepl) -contains 'us-dc03.us.holding.local') 'DC без прав на чтение репликации не найден'
+    Assert-True (-not (@($Big.Down) -contains 'us-dc03.us.holding.local')) 'DC без прав на чтение репликации назван недоступным'
+
+    # gMSA — не компьютеры; LTSB 2016 и Windows 11 23H2 различаются по сборке
+    $hosts = @($Big.OsHosts.Values | ForEach-Object { $_ })
+    Assert-True (-not @($hosts | Where-Object { $_ -like '*gmsa-*' }).Count) 'Учётки gMSA посчитаны компьютерами'
+    Assert-True ($Big.OsHosts.ContainsKey('Windows 10 2016 LTSB 1607')) "Нет выпуска LTSB 2016: $($Big.OsHosts.Keys -join ', ')"
+    Assert-True (Test-OldOs 'Windows 10 2016 LTSB 1607') 'LTSB 2016 должна быть без поддержки'
+    Assert-True (-not (Test-OldOs 'Windows 10 LTSC 1809')) 'LTSC 2019 ещё поддерживается'
+    Assert-True (Test-OldOs 'Windows 11 23H2') 'Windows 11 23H2 должна быть без поддержки'
     Assert-True (@($Big.Subnets | Where-Object { -not $_.Site }).Count -eq 2) 'Ожидались 2 подсети без сайта'
     Assert-True (@($Big.Ca).Count -eq 3) 'Ожидались корневой и два выдающих CA'
 }
@@ -122,6 +140,7 @@ Invoke-Check 'Холдинг: участники групп' `
     $members = @(($Big.Priv | Where-Object { $_.Domain -eq 'HOLDING' -and $_.Group -eq 'Domain Admins' }).Members)
     $expected =
         'HOLDING\Administrator',
+        'HOLDING\svc.legacy · основная группа',
         'HOLDING\adm.ivanov · через HOLDING\GRP-Tier0-Admins',
         'HOLDING\adm.lee · через HOLDING\GRP-Helpdesk-Admins',
         'EU\adm.schmidt · через HOLDING\GRP-Tier0-Admins',
@@ -158,6 +177,8 @@ Invoke-Check 'Холдинг: отчёт' `
     $html = New-SummaryHtml $Big
     Assert-True ($html -match 'id="gpo"') 'Нет раздела GPO'
     Assert-True ($html -match 'Контроллеры недоступны') 'Нет замечания о недоступном DC'
+    Assert-True ($html -match 'Репликация не прочитана') 'Нет замечания о DC без прав на чтение репликации'
+    Assert-True (([regex]::Matches($html, 'class="h">DC01</text>')).Count -eq 2) 'На схеме репликации должно быть два разных DC01'
 
     # Схемы: у каждой своя легенда, увеличенный вид с кнопкой закрытия и подсказкой
     $svgCount = ([regex]::Matches($html, '<figure class="dia card">')).Count

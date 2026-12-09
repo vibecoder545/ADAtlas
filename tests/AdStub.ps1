@@ -15,8 +15,8 @@
         Название:       AdStub.ps1
         Автор:          Vibe Coder
         Организация:
-        Изменен:        09.12.2026
-        Версия:         2.0.0
+        Изменен:        10.12.2026
+        Версия:         2.1.0
     ===========================================================================
 #>
 
@@ -84,7 +84,9 @@ $StubProfiles =
         )
         Unreachable = @('dmz.holding.local')
         Down        = @('EU-DC05')
-        Fail        = @{ 'RU-DC05' = 7; 'AS-DC04' = 2 }
+        Fail        = @{ 'RU-DC05' = 7; 'AS-DC04' = 2; 'RT-DC03' = 3 }
+        NoRepl      = @('US-DC03')
+        Rename      = @{ 'RT-DC03' = 'DC01'; 'SH-DC02' = 'DC01' }
         OldOs       = @{ 'RU-DC05' = 'Windows Server 2012 R2 Standard'; 'US-DC04' = 'Windows Server 2016 Standard' }
         OutsideIp   = @{ 'AS-DC05' = '10.250.0.15' }
         ReplicaSkip = @('US-DC04')
@@ -162,11 +164,25 @@ function New-StubGuid
     [guid]::new($bytes).ToString().ToUpper()
 }
 
+# Функция возвращает OperatingSystemVersion по названию ОС, как его пишет Windows
+function Get-StubOsVersion
+{
+    param([string]$Os)
+    $builds =
+        @('2025', '10.0 (26100)'), @('2022', '10.0 (20348)'), @('2019', '10.0 (17763)'), @('2016', '10.0 (14393)'),
+        @('2012 R2', '6.3 (9600)'), @('Windows 7', '6.1 (7601)'), @('Windows 10', '10.0 (19045)'), @('Windows 11', '10.0 (26100)')
+    foreach ($b in $builds)
+    {
+        if ($Os -like "*$($b[0])*") { return $b[1] }
+    }
+    ''
+}
+
 # Функция регистрирует объект для обхода групп: класс, имя вида ДОМЕН\логин и участники
 function Add-StubObject
 {
-    param([string]$Dn, [string]$Class, [string]$Principal, [string[]]$Member)
-    $StubModel.Objects[$Dn] = @{ objectClass=$Class; Principal=$Principal; member=@($Member | Where-Object { $_ }) }
+    param([string]$Dn, [string]$Class, [string]$Principal, [string[]]$Member, [string]$Sid, [int]$Primary)
+    $StubModel.Objects[$Dn] = @{ objectClass=$Class; Principal=$Principal; member=@($Member | Where-Object { $_ }); Sid=$Sid; Primary=$Primary }
 }
 
 # Функция добавляет ссылку GPO на контейнер: opt 1 — ссылка отключена, 2 — принудительная
@@ -249,13 +265,17 @@ function Add-StubDcs
         for ($k = 0; $k -lt [int]($count -replace 'r'); $k++)
         {
             $n++
-            $short = '{0}-DC{1:D2}' -f $Domain.Prefix, $n
+            # Исходное имя — ключ описания компании; короткое имя может повторять DC другого домена
+            $orig = '{0}-DC{1:D2}' -f $Domain.Prefix, $n
+            $short = $orig
+            if ($Spec['Rename'] -and $Spec.Rename.ContainsKey($orig)) { $short = $Spec.Rename[$orig] }
             $os = $osList[($n + $Domain.Name.Length) % 4]
-            if ($Spec['OldOs'] -and $Spec.OldOs.ContainsKey($short)) { $os = $Spec.OldOs[$short] }
+            if ($Spec['OldOs'] -and $Spec.OldOs.ContainsKey($orig)) { $os = $Spec.OldOs[$orig] }
             $ip = '10.{0}.0.{1}' -f $m.SiteIndex[$site], (10 + $m.Dcs.Count)
-            if ($Spec['OutsideIp'] -and $Spec.OutsideIp.ContainsKey($short)) { $ip = $Spec.OutsideIp[$short] }
+            if ($Spec['OutsideIp'] -and $Spec.OutsideIp.ContainsKey($orig)) { $ip = $Spec.OutsideIp[$orig] }
             $dc =
             @{
+                Orig   = $orig
                 Short  = $short
                 Host   = '{0}.{1}' -f $short.ToLower(), $Domain.Name
                 Domain = $Domain.Name
@@ -268,7 +288,8 @@ function Add-StubDcs
             $m.Dcs.Add($dc)
             $Domain.Dcs.Add($dc)
             $computer = @{ DistinguishedName="CN=$short,OU=Domain Controllers,$($Domain.Dn)"; Name=$short; Enabled=$true }
-            $computer += @{ LastLogonTimestamp=(Get-StubLogon 1); whenCreated=(Get-Date).AddYears(-3); OperatingSystem=$os }
+            $computer += @{ LastLogonTimestamp=(Get-StubLogon 1); whenCreated=(Get-Date).AddYears(-3) }
+            $computer += @{ OperatingSystem=$os; OperatingSystemVersion=(Get-StubOsVersion $os); objectClass='computer' }
             $Domain.Comps.Add((New-Stub $computer))
         }
     }
@@ -425,6 +446,14 @@ function Add-StubUsers
         Add-StubUser $Domain $login "OU=Service Accounts,$company" $rid $true (Get-StubLogon 1) (Get-Date).AddYears(-4) $true
     }
     Add-StubObject "CN=svc.backup,OU=Service Accounts,$company" 'user' "$nb\svc.backup" @()
+
+    # Старая служебная учётка с основной группой Domain Admins: в атрибуте member группы её нет
+    if ($Domain.Name -eq $StubModel.Forest -and $StubModel.Domains.Count -gt 1)
+    {
+        $rid++
+        Add-StubUser $Domain 'svc.legacy' "OU=Service Accounts,$company" $rid $true (Get-StubLogon 3) (Get-Date).AddYears(-9) $true
+        Add-StubObject "CN=svc.legacy,OU=Service Accounts,$company" 'user' "$nb\svc.legacy" @() '' 512
+    }
     foreach ($login in 'adm.ivanov', 'adm.lee', 'adm.schmidt')
     {
         $rid++
@@ -441,9 +470,11 @@ function Add-StubComputers
     $dn = $Domain.Dn
     $company = "OU=$($Spec.Company),$dn"
     $wks =
-        @('Windows 11 Enterprise', 60), @('Windows 10 Enterprise', 22), @('Windows 10 Enterprise LTSC', 4),
-        @('Windows 7 Professional', 1), @('Mac OS X', 3)
-    if ($Domain.NetBios -eq 'RU') { $wks += @('REDOS', 8), @('Astra Linux Special Edition', 4) }
+        @('Windows 11 Enterprise', 52, '10.0 (26100)'), @('Windows 11 Enterprise', 8, '10.0 (22631)'),
+        @('Windows 10 Enterprise', 22, '10.0 (19045)'), @('Windows 10 Enterprise LTSC', 3, '10.0 (17763)'),
+        @('Windows 10 Enterprise 2016 LTSB', 1, '10.0 (14393)'), @('Windows 7 Professional', 1, '6.1 (7601)'),
+        @('Mac OS X', 3, '')
+    if ($Domain.NetBios -eq 'RU') { $wks += @('REDOS', 8, ''), @('Astra Linux Special Edition', 4, '') }
     $srv =
         'Windows Server 2022 Standard', 'Windows Server 2019 Standard', 'Windows Server 2016 Standard',
         'Windows Server 2012 R2 Standard', 'Windows Server 2025 Standard'
@@ -466,6 +497,7 @@ function Add-StubComputers
             $name = '{0}-SRV{1:D3}' -f $Domain.Prefix, ($i + 1)
             $os = $srv[$rnd.Next(0, 5)]
             if ($rnd.NextDouble() -lt 0.6) { $os = $srv[$i % 2] }
+            $ver = Get-StubOsVersion $os
             $sub = @('', 'OU=SQL,', 'OU=RDS,')[$i % 3]
             $parent = '{0}OU=Servers,OU={1},{2}' -f $sub, $Cities[0], $company
         }
@@ -474,12 +506,14 @@ function Add-StubComputers
             $name = '{0}-WS{1:D4}' -f $Domain.Prefix, ($i + 1)
             $pick = $rnd.Next(0, $total)
             $os = ''
+            $ver = ''
             foreach ($w in $wks)
             {
                 $pick -= $w[1]
                 if ($pick -lt 0)
                 {
                     $os = $w[0]
+                    $ver = $w[2]
                     break
                 }
             }
@@ -489,14 +523,34 @@ function Add-StubComputers
         $computer =
         [pscustomobject] `
         @{
-            DistinguishedName  = "CN=$name,$parent"
-            Name               = $name
-            Enabled            = $enabled
-            LastLogonTimestamp = $logon
-            whenCreated        = $now.AddDays(-$rnd.Next(100, 2500))
-            OperatingSystem    = $os
+            DistinguishedName      = "CN=$name,$parent"
+            Name                   = $name
+            Enabled                = $enabled
+            LastLogonTimestamp     = $logon
+            whenCreated            = $now.AddDays(-$rnd.Next(100, 2500))
+            OperatingSystem        = $os
+            OperatingSystemVersion = $ver
+            objectClass            = 'computer'
         }
         $Domain.Comps.Add($computer)
+    }
+
+    # Управляемые учётки служб: Get-ADComputer без фильтра вернул бы их вместе с компьютерами
+    foreach ($svc in 'gmsa-sql', 'gmsa-web')
+    {
+        $gmsa =
+        [pscustomobject] `
+        @{
+            DistinguishedName      = "CN=$svc,CN=Managed Service Accounts,$dn"
+            Name                   = "$svc`$"
+            Enabled                = $true
+            LastLogonTimestamp     = $now.ToFileTime()
+            whenCreated            = $now.AddDays(-400)
+            OperatingSystem        = $null
+            OperatingSystemVersion = $null
+            objectClass            = 'msDS-GroupManagedServiceAccount'
+        }
+        $Domain.Comps.Add($gmsa)
     }
 }
 
@@ -536,7 +590,7 @@ function Add-StubGroups
 
     # Administrators содержит Domain Admins и Enterprise Admins корня леса, как в настоящем AD
     Add-StubObject $admins 'group' 'BUILTIN\Administrators' @($domainAdmins, "CN=Administrator,CN=Users,$dn", "CN=Enterprise Admins,CN=Users,$rootDn")
-    Add-StubObject $domainAdmins 'group' "$nb\Domain Admins" @("CN=Administrator,CN=Users,$dn", $tier0)
+    Add-StubObject $domainAdmins 'group' "$nb\Domain Admins" @("CN=Administrator,CN=Users,$dn", $tier0) "$($Domain.Sid)-512"
     Add-StubObject $tier0 'group' "$nb\GRP-Tier0-Admins" @("CN=adm.ivanov,OU=Admins,$company", $helpdesk)
     Add-StubObject $helpdesk 'group' "$nb\GRP-Helpdesk-Admins" @("CN=adm.lee,OU=Admins,$company")
     Add-StubObject "CN=Backup Operators,CN=Builtin,$dn" 'group' 'BUILTIN\Backup Operators' @("CN=svc.backup,OU=Service Accounts,$company")
@@ -548,8 +602,8 @@ function Add-StubGroups
     $Domain.Priv["$($Domain.Sid)-518"] = $schema
     $Domain.Groups.Add($enterprise)
     $Domain.Groups.Add($schema)
-    Add-StubObject $enterprise 'group' "$rootNb\Enterprise Admins" @("CN=Administrator,CN=Users,$dn", "CN=adm.ivanov,OU=Admins,$company")
-    Add-StubObject $schema 'group' "$rootNb\Schema Admins" @()
+    Add-StubObject $enterprise 'group' "$rootNb\Enterprise Admins" @("CN=Administrator,CN=Users,$dn", "CN=adm.ivanov,OU=Admins,$company") "$($Domain.Sid)-519"
+    Add-StubObject $schema 'group' "$rootNb\Schema Admins" @() "$($Domain.Sid)-518"
     Add-StubObject "CN=Print Operators,CN=Builtin,$dn" 'group' 'BUILTIN\Print Operators' @("CN=S-1-5-11,$fsp")
     if ($m.Domains.Count -lt 2) { return }
 
@@ -685,6 +739,7 @@ function Set-StubForest
         Domains     = [ordered]@{}
         Unreachable = @($spec['Unreachable'] | Where-Object { $_ })
         Down        = @($spec['Down'] | Where-Object { $_ })
+        NoRepl      = @($spec['NoRepl'] | Where-Object { $_ })
         Fail        = @{}
         ReplicaSkip = @($spec['ReplicaSkip'] | Where-Object { $_ })
         Forests     = @{}
@@ -798,6 +853,10 @@ function Get-ADForest
 function Get-ADRootDSE
 {
     param($Server, $Credential)
+
+    # Недоступный DC не отвечает и по ADWS
+    $dc = @($StubModel.Dcs | Where-Object { $_.Host -eq $Server })
+    if ($dc.Count -and $StubModel.Down -contains $dc[0].Orig) { throw "Сервер $Server не отвечает" }
     $cfg = 'CN=Configuration,{0}' -f (Get-StubDn $StubModel.Forest)
     New-Stub @{ configurationNamingContext=$cfg; schemaNamingContext="CN=Schema,$cfg" }
 }
@@ -875,8 +934,10 @@ function Get-ADUser
 # Заглушка Get-ADComputer
 function Get-ADComputer
 {
-    param($Server, $Credential, $Filter, $Properties)
-    (Get-StubDomain $Server).Comps
+    param($Server, $Credential, $Filter, $LDAPFilter, $Properties)
+    $comps = (Get-StubDomain $Server).Comps
+    if ($LDAPFilter -like '*!(objectClass=msDS-GroupManagedServiceAccount)*') { $comps = $comps | Where-Object { $_.objectClass -eq 'computer' } }
+    $comps
 }
 
 # Заглушка Get-ADGroup: все группы домена или группа по SID
@@ -916,13 +977,14 @@ function Get-ADDomainController
     {
         $item =
         @{
-            HostName        = $dc.Host
-            Name            = $dc.Short
-            Site            = $dc.Site
-            OperatingSystem = $dc.OS
-            IPv4Address     = $dc.IP
-            IsGlobalCatalog = $dc.GC
-            IsReadOnly      = $dc.RODC
+            HostName               = $dc.Host
+            Name                   = $dc.Short
+            Site                   = $dc.Site
+            OperatingSystem        = $dc.OS
+            OperatingSystemVersion = Get-StubOsVersion $dc.OS
+            IPv4Address            = $dc.IP
+            IsGlobalCatalog        = $dc.GC
+            IsReadOnly             = $dc.RODC
         }
         New-Stub $item
     }
@@ -978,9 +1040,17 @@ function Get-ADReplicationConnection
 function Get-ADReplicationFailure
 {
     param($Target, $Credential)
-    $short = ($Target -split '\.')[0].ToUpper()
-    if ($StubModel.Down -contains $short) { throw 'Сервер RPC недоступен' }
-    if ($StubModel.Fail.ContainsKey($short)) { New-Stub @{ FailureCount=$StubModel.Fail[$short] } }
+    $dc = Get-StubDc $Target
+    if ($StubModel.Down -contains $dc.Orig) { throw 'Сервер RPC недоступен' }
+    if ($StubModel.NoRepl -contains $dc.Orig) { throw 'Отказано в доступе' }
+    if ($StubModel.Fail.ContainsKey($dc.Orig)) { New-Stub @{ FailureCount=$StubModel.Fail[$dc.Orig] } }
+}
+
+# Функция возвращает DC модели по DNS-имени
+function Get-StubDc
+{
+    param([string]$HostName)
+    @($StubModel.Dcs | Where-Object { $_.Host -eq $HostName })[0]
 }
 
 #endregion Репликация
@@ -996,6 +1066,22 @@ function Get-StubSearch
     {
         'CN=Sites,*'
         {
+            if ($Filter -like "*'server'*")
+            {
+                foreach ($dc in $m.Dcs)
+                {
+                    New-Stub @{ DistinguishedName=((Get-StubNtds $dc) -replace '^CN=NTDS Settings,'); dNSHostName=$dc.Host }
+                }
+                return
+            }
+            if ($Filter -like "*'nTDSDSA'*")
+            {
+                foreach ($dc in $m.Dcs)
+                {
+                    New-Stub @{ DistinguishedName=(Get-StubNtds $dc) }
+                }
+                return
+            }
             foreach ($s in $m.Sites)
             {
                 New-Stub @{ Name=$s.Name; gPLink=$s.GpLink }
@@ -1014,11 +1100,11 @@ function Get-StubSearch
         {
             foreach ($d in $m.Domains.Values)
             {
-                $replicas = @($d.Dcs | Where-Object { $m.ReplicaSkip -notcontains $_.Short } | ForEach-Object { Get-StubNtds $_ })
+                $replicas = @($d.Dcs | Where-Object { $m.ReplicaSkip -notcontains $_.Orig } | ForEach-Object { Get-StubNtds $_ })
                 New-Stub @{ nCName="DC=DomainDnsZones,$($d.Dn)"; systemFlags=5; 'msDS-NC-Replica-Locations'=$replicas }
                 New-Stub @{ nCName=$d.Dn; systemFlags=3; 'msDS-NC-Replica-Locations'=$null }
             }
-            $all = @($m.Dcs | Where-Object { $m.ReplicaSkip -notcontains $_.Short } | ForEach-Object { Get-StubNtds $_ })
+            $all = @($m.Dcs | Where-Object { $m.ReplicaSkip -notcontains $_.Orig } | ForEach-Object { Get-StubNtds $_ })
             New-Stub @{ nCName=('DC=ForestDnsZones,{0}' -f (Get-StubDn $m.Forest)); systemFlags=5; 'msDS-NC-Replica-Locations'=$all }
         }
         'CN=Enrollment Services,*'
@@ -1109,10 +1195,20 @@ function Get-ADObject
 
     # Объект читается с сервера своего домена: недоступный домен — ошибка
     Assert-StubReachable $Server
+    if ($LDAPFilter -match 'primaryGroupID=(\d+)')
+    {
+        $rid = [int]$Matches[1]
+        foreach ($dn in @($m.Objects.Keys))
+        {
+            $o = $m.Objects[$dn]
+            if ($o.Primary -eq $rid -and (Get-StubDomainOf $dn) -eq $Server) { New-Stub @{ DistinguishedName=$dn; 'msDS-PrincipalName'=$o.Principal } }
+        }
+        return
+    }
     if ($m.Objects.ContainsKey($Identity))
     {
         $o = $m.Objects[$Identity]
-        return New-Stub @{ objectClass=$o.objectClass; 'msDS-PrincipalName'=$o.Principal; member=$o.member }
+        return New-Stub @{ objectClass=$o.objectClass; 'msDS-PrincipalName'=$o.Principal; member=$o.member; objectSid=$o.Sid }
     }
     foreach ($d in $m.Domains.Values)
     {
