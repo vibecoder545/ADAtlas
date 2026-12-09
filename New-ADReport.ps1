@@ -2837,7 +2837,7 @@ svg.d { width: 100%; height: 100%; display: block; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; } th { text-align: left; color: var(--ink2); font-weight: 600; font-size: 12px; background: var(--card); }
 th, td { padding: 7px 8px; border-bottom: 1px solid var(--line); } tr:last-child td { border-bottom: 0; }
 td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; } td.n { white-space: nowrap; } td small { display: block; color: var(--ink2); font-size: 11px; }
-.tall { max-height: 520px; overflow: auto; } .tall th { position: sticky; top: 0; }
+.tall { max-height: 520px; overflow: auto; padding-top: 0; } .tall th { position: sticky; top: 0; z-index: 1; padding-top: 14px; }
 .tag { display: inline-block; font-size: 11px; border-radius: 4px; padding: 0 6px; margin-right: 4px; background: var(--line); }
 .tag.role { background: var(--s1); color: #fff; } .tag.bad { background: var(--bad); color: #fff; } .tag.warn { background: var(--warn); color: #0b0b0b; }
 .scroll { overflow-x: auto; } td b { white-space: nowrap; }
