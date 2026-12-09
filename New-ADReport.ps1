@@ -2804,7 +2804,7 @@ function New-SummaryHtml
 <div class="chips">$chips</div>
 $($body -join "`n")
 <footer>Исходные данные: <a href="data.json">data.json</a></footer>
-</main><div id="lb" hidden><div class="lbw"><button class="close" title="Закрыть (Esc)" aria-label="Закрыть">✕</button><div class="side"></div><div class="stage"></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид · <b>✕</b>, <b>Esc</b> или щелчок вне схемы — закрыть</p></div></div><script>$PageJs</script></body></html>
+</main><div id="lb" hidden><div class="lbw"><button class="close" title="Закрыть (Esc)" aria-label="Закрыть">✕</button><div class="side"></div><div class="stage"></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид</p></div></div><script>$PageJs</script></body></html>
 "@
 }
 
