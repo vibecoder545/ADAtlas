@@ -166,6 +166,7 @@ Invoke-Check 'Холдинг: отчёт' `
     Assert-True ($legendCount -eq $svgCount) "Легенд $legendCount на $svgCount схем"
     Assert-True ($html -match '<button class="close"') 'Нет кнопки закрытия увеличенной схемы'
     Assert-True ($html -match '<p class="hint">') 'Нет подсказки управления'
+    Assert-True ($html -match '<button class="lgh"') 'Обозначения нельзя свернуть'
 
     # Прокручиваемая таблица: правило без верхнего отступа должно идти после общего правила карточек, иначе
     # отступ вернётся и строки будут видны над прилипшим заголовком

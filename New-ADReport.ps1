@@ -2809,7 +2809,7 @@ function New-SummaryHtml
 <div class="chips">$chips</div>
 $($body -join "`n")
 <footer>Исходные данные: <a href="data.json">data.json</a></footer>
-</main><div id="lb" hidden><div class="lbw"><button class="close" title="Закрыть (Esc)" aria-label="Закрыть">✕</button><div class="side"></div><div class="stage"></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид</p></div></div><script>$PageJs</script></body></html>
+</main><div id="lb" hidden><div class="lbw"><button class="close" title="Закрыть (Esc)" aria-label="Закрыть">✕</button><div class="side"><button class="lgh" title="Свернуть или развернуть обозначения">Обозначения<span></span></button><div class="lgb"></div></div><div class="stage"></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид</p></div></div><script>$PageJs</script></body></html>
 "@
 }
 
@@ -2941,7 +2941,10 @@ footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { col
 #lb .side, #lb .hint { position: absolute; z-index: 2; background: var(--card); border: 1.5px solid var(--s1); box-shadow: 0 4px 18px rgba(0,0,0,.22); }
 #lb .side { top: 14px; right: 14px; max-height: calc(100% - 90px); overflow: auto; border-radius: 10px; padding: 12px 16px; } #lb .side[hidden] { display: none; }
 #lb .side .lgd { flex-direction: column; gap: 8px; font-size: 13px; color: var(--ink); }
-#lb .side::before { content: 'Обозначения'; display: block; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+#lb .lgh { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin: 0 0 8px; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-weight: 600; font-size: 13px; cursor: pointer; }
+#lb .lgh span { width: 28px; height: 28px; margin: -4px -6px -4px 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--s1); }
+#lb .lgh span::before { content: '▴'; font-size: 22px; line-height: 1; } #lb .lgh:hover span { background: color-mix(in srgb, var(--s1) 12%, transparent); }
+#lb .side.min .lgh { margin: 0; } #lb .side.min .lgh span::before { content: '▾'; } #lb .side.min .lgb { display: none; }
 #lb .hint { bottom: 14px; left: 50%; transform: translateX(-50%); margin: 0; padding: 7px 16px; border-radius: 18px; color: var(--ink2); font-size: 13px; white-space: nowrap; }
 #lb .hint b { color: var(--ink); }
 #lb .close { position: absolute; z-index: 3; top: -20px; right: -20px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--bad); color: #fff; font-size: 20px; line-height: 40px; padding: 0; cursor: pointer; box-shadow: 0 3px 12px rgba(0,0,0,.3); }
@@ -3006,9 +3009,9 @@ document.querySelectorAll('.dia > div').forEach(function (d) {
   d.onclick = function () {
     var lg = d.querySelector('.lgd');
     box.innerHTML = '';
-    side.innerHTML = '';
+    side.querySelector('.lgb').innerHTML = '';
     box.appendChild(d.firstElementChild.cloneNode(true));
-    if (lg) side.appendChild(lg.cloneNode(true));
+    if (lg) side.querySelector('.lgb').appendChild(lg.cloneNode(true));
     side.hidden = !lg;
     vb0 = box.firstElementChild.getAttribute('viewBox').split(' ').map(Number);
     vb = vb0.slice();
@@ -3036,6 +3039,11 @@ window.addEventListener('mousemove', function (e) {
 window.addEventListener('mouseup', function () { setTimeout(function () { drag = null; }, 0); });
 box.onclick = function (e) { e.stopPropagation(); if (drag && drag.moved) return; vb = vb0.slice(); apply(); };
 side.onclick = function (e) { e.stopPropagation(); };
+try { side.classList.toggle('min', localStorage.getItem('adreport-legend') === 'min'); } catch (e) {}
+side.querySelector('.lgh').onclick = function () {
+  var min = side.classList.toggle('min');
+  try { localStorage.setItem('adreport-legend', min ? 'min' : 'full'); } catch (e) {}
+};
 lb.querySelector('.hint').onclick = function (e) { e.stopPropagation(); };
 lb.onclick = function () { lb.hidden = true; };
 lb.querySelector('.close').onclick = function (e) { e.stopPropagation(); lb.hidden = true; };
