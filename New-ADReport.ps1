@@ -2804,7 +2804,7 @@ function New-SummaryHtml
 <div class="chips">$chips</div>
 $($body -join "`n")
 <footer>Исходные данные: <a href="data.json">data.json</a></footer>
-</main><div id="lb" hidden><div class="lbw"><div class="side"></div><div class="stage"></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид · <b>Esc</b> или щелчок вне схемы — закрыть</p></div></div><script>$PageJs</script></body></html>
+</main><div id="lb" hidden><div class="lbw"><button class="close" title="Закрыть (Esc)" aria-label="Закрыть">✕</button><div class="side"></div><div class="stage"></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид · <b>✕</b>, <b>Esc</b> или щелчок вне схемы — закрыть</p></div></div><script>$PageJs</script></body></html>
 "@
 }
 
@@ -2928,11 +2928,13 @@ footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { col
 #lb .stage { position: absolute; inset: 0; padding: 16px; box-sizing: border-box; cursor: grab; }
 #lb .stage:active { cursor: grabbing; } #lb .stage svg.d { width: 100%; height: 100%; }
 #lb .side, #lb .hint { position: absolute; z-index: 2; background: var(--card); border: 1.5px solid var(--s1); box-shadow: 0 4px 18px rgba(0,0,0,.22); }
-#lb .side { top: 14px; right: 14px; max-height: calc(100% - 90px); overflow: auto; border-radius: 10px; padding: 12px 16px; } #lb .side[hidden] { display: none; }
+#lb .side { top: 64px; right: 14px; max-height: calc(100% - 140px); overflow: auto; border-radius: 10px; padding: 12px 16px; } #lb .side[hidden] { display: none; }
 #lb .side .lgd { flex-direction: column; gap: 8px; font-size: 13px; color: var(--ink); }
 #lb .side::before { content: 'Обозначения'; display: block; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
 #lb .hint { bottom: 14px; left: 50%; transform: translateX(-50%); margin: 0; padding: 7px 16px; border-radius: 18px; color: var(--ink2); font-size: 13px; white-space: nowrap; }
 #lb .hint b { color: var(--ink); }
+#lb .close { position: absolute; z-index: 3; top: 12px; right: 14px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--bad); color: #fff; font-size: 20px; line-height: 40px; padding: 0; cursor: pointer; box-shadow: 0 3px 12px rgba(0,0,0,.3); }
+#lb .close:hover { filter: brightness(1.15); transform: scale(1.08); }
 #lb[hidden] { display: none; }
 @media (max-width: 600px) { .dias, .two, .svc { grid-template-columns: 1fr; } .dia > div { height: 260px; } }
 '@
@@ -2977,6 +2979,7 @@ box.onclick = function (e) { e.stopPropagation(); if (drag && drag.moved) return
 side.onclick = function (e) { e.stopPropagation(); };
 lb.querySelector('.hint').onclick = function (e) { e.stopPropagation(); };
 lb.onclick = function () { lb.hidden = true; };
+lb.querySelector('.close').onclick = function (e) { e.stopPropagation(); lb.hidden = true; };
 document.onkeydown = function (e) { if (e.key === 'Escape') lb.hidden = true; };
 var navs = {};
 document.querySelectorAll('nav.top a').forEach(function (a) { navs[a.getAttribute('href').slice(1)] = a; });
