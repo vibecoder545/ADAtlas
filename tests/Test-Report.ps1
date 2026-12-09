@@ -167,6 +167,10 @@ Invoke-Check 'Холдинг: отчёт' `
     Assert-True ($html -match '<button class="close"') 'Нет кнопки закрытия увеличенной схемы'
     Assert-True ($html -match '<p class="hint">') 'Нет подсказки управления'
 
+    # Тема: светлая по умолчанию, тёмная только переключателем
+    Assert-True ($html -match '<input type="checkbox" id="dark">') 'Нет переключателя тёмной темы'
+    Assert-True (-not ($html -match 'prefers-color-scheme')) 'Тёмная тема не должна включаться сама'
+
     # Свёрнутые по умолчанию блоки и колонки замечаний
     Assert-True ($html -match 'class="card osc"><div class="head">.*?<details class="fold"><summary>Все ОС') 'Блок ОС не свёрнут'
     Assert-True ($html -match 'class="card privc"') 'Нет блока привилегированных групп'
