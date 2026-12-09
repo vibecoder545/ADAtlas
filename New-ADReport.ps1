@@ -2067,7 +2067,7 @@ function New-TableCard
 # Функция рисует карточку с полосой долей и легендой
 function New-StackCard
 {
-    param([string]$Title, [object[]]$Parts, [int]$Total, [string]$Note)
+    param([string]$Title, [object[]]$Parts, [int]$Total, [string]$Note, [string]$Class)
     $segments =
     foreach ($p in $Parts)
     {
@@ -2080,8 +2080,10 @@ function New-StackCard
         $pct = if ($Total) { [math]::Round(100 * $p[1] / $Total) } else { 0 }
         '<span><em style="background:var({0})"></em>{1} <b>{2}</b> · {3}%</span>' -f $p[2], $p[0], (Format-Num $p[1]), $pct
     }
-    $f = '<div class="card"><b>{0}</b> <span class="sub">· всего {1}</span><div class="stack">{2}</div><div class="legend">{3}</div>{4}</div>'
-    $f -f $Title, (Format-Num $Total), ($segments -join ''), ($legend -join ''), $Note
+    # Карточке со сворачиваемыми списками — кнопки «развернуть всё · свернуть»
+    $buttons = if ($Class) { New-FoldButtons ".$Class" } else { '' }
+    $f = '<div class="card {0}"><div class="head"><span><b>{1}</b> <span class="sub">· всего {2}</span></span>{3}</div><div class="stack">{4}</div><div class="legend">{5}</div>{6}</div>'
+    $f -f $Class, $Title, (Format-Num $Total), $buttons, ($segments -join ''), ($legend -join ''), $Note
 }
 
 # Функция рисует метки в шапке: режим леса, схема, корзина AD, tombstone
@@ -2588,8 +2590,8 @@ function New-AccountCards
         (New-Fold 'Отключены' $lists.CompsDisabled)
     ) -join ''
 
-    $uCard = New-StackCard 'Пользователи' $uParts ($u.Active + $u.Stale + $u.Disabled) ('<div class="folds">{0}</div>' -f $uFolds)
-    $cCard = New-StackCard 'Компьютеры' $cParts ($c.Active + $c.Stale + $c.Disabled) ('<div class="folds">{0}</div>' -f $cFolds)
+    $uCard = New-StackCard 'Пользователи' $uParts ($u.Active + $u.Stale + $u.Disabled) ('<div class="folds">{0}</div>' -f $uFolds) 'usrc'
+    $cCard = New-StackCard 'Компьютеры' $cParts ($c.Active + $c.Stale + $c.Disabled) ('<div class="folds">{0}</div>' -f $cFolds) 'cmpc'
     '<div class="two">{0}{1}</div>' -f $uCard, $cCard
 }
 
@@ -2617,12 +2619,12 @@ function New-OsCard
         if ($names.Count) { '<details><summary>{0}</summary><div class="chips">{1}</div></details>' -f $cells, (New-Chips $names) }
         else { '<div class="row">{0}</div>' -f $cells }
     }
-    # Список свёрнут: в заголовке строки — сколько ОС и сколько из них без поддержки
+    # Над списком сводка: сколько ОС и сколько из них без поддержки
     $old = @($osTop | Where-Object { $_.Key -match $OldOs })
     $oldCount = Get-Sum @($old | ForEach-Object -MemberName Value)
     $info = if ($old.Count) { ' · без поддержки: {0} ОС, {1} ПК' -f $old.Count, (Format-Num $oldCount) } else { '' }
-    $summary = 'Все ОС · {0}<span>{1}</span>' -f $osTop.Count, $info
-    $f = '<div class="card osc"><div class="head"><b>ОС включённых компьютеров</b>{0}</div><div class="note">Нажмите на ОС, чтобы увидеть компьютеры.</div><details class="fold"><summary>{1}</summary><div class="ou os">{2}</div></details></div>'
+    $summary = 'Всего ОС: {0}{1}' -f $osTop.Count, $info
+    $f = '<div class="card osc"><div class="head"><b>ОС включённых компьютеров</b>{0}</div><div class="note">{1}. Нажмите на ОС, чтобы увидеть компьютеры.</div><div class="ou os">{2}</div></div>'
     $f -f (New-FoldButtons '.osc'), $summary, ($rows -join '')
 }
 
@@ -2654,10 +2656,9 @@ function New-PrivCard
     $head = ($domains | ForEach-Object { '<span title="{0}">{0}</span>' -f (Protect-Html $_) }) -join ''
     $cols = 'repeat({0}, minmax(44px, 64px))' -f $domains.Count
     $total = @($Snap.Priv | Where-Object { $_.Count -gt 0 } | ForEach-Object { @($_.Members | Where-Object { $_ }) } | Select-Object -Unique).Count
-    $summary = 'Группы по доменам · {0}<span> · доменов {1}, разных участников {2}</span>' -f @($rows).Count, $domains.Count, $total
-    $note = 'Участников с учётом вложенности. Нажмите на группу, чтобы увидеть состав.'
-    $f = '<div class="card privc"><div class="head"><b>Привилегированные группы</b>{0}</div><div class="note">{1}</div><details class="fold"><summary>{2}</summary><div class="ou priv" style="--cols:{3}"><div class="hd"><span>Группа</span>{4}</div>{5}</div></details></div>'
-    $f -f (New-FoldButtons '.privc'), $note, $summary, $cols, $head, ($rows -join '')
+    $note = 'Групп: {0}, доменов: {1}, разных участников: {2}. Числа — с учётом вложенности. Нажмите на группу, чтобы увидеть состав.' -f @($rows).Count, $domains.Count, $total
+    $f = '<div class="card privc"><div class="head"><b>Привилегированные группы</b>{0}</div><div class="note">{1}</div><div class="ou priv" style="--cols:{2}"><div class="hd"><span>Группа</span>{3}</div>{4}</div></div>'
+    $f -f (New-FoldButtons '.privc'), $note, $cols, $head, ($rows -join '')
 }
 
 # Функция рисует карточки сервисов, опубликованных в AD: Exchange, PKI, SCCM, DHCP

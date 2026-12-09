@@ -173,6 +173,12 @@ Invoke-Check 'Холдинг: отчёт' `
     $tallRule = $html.IndexOf('.card.tall { max-height: 520px; overflow: auto; padding-top: 0; }')
     Assert-True ($tallRule -gt $cardRule) 'Отступ над заголовком прокручиваемой таблицы перекрыт стилем карточек'
 
+    # У карточек со сворачиваемыми списками есть кнопки «развернуть всё · свернуть»
+    foreach ($cls in 'usrc', 'cmpc', 'osc', 'privc')
+    {
+        Assert-True ($html -match ('data-for="\.{0}"' -f $cls)) "Нет кнопок разворота у карточки .$cls"
+    }
+
     # Плитки «Коротко»: в разметке их число, чтобы раскладка делила их на ровные ряды
     $tileCount = ([regex]::Matches($html, 'class="card kpi')).Count
     Assert-True ($html -match ('<div class="grid kpis" style="--n:{0};' -f $tileCount)) "Число плиток в разметке не совпадает с $tileCount"
@@ -182,9 +188,9 @@ Invoke-Check 'Холдинг: отчёт' `
     Assert-True (-not ($html -match 'prefers-color-scheme')) 'Тёмная тема не должна включаться сама'
 
     # Свёрнутые по умолчанию блоки и колонки замечаний
-    Assert-True ($html -match 'class="card osc"><div class="head">.*?<details class="fold"><summary>Все ОС') 'Блок ОС не свёрнут'
-    Assert-True ($html -match 'class="card privc"') 'Нет блока привилегированных групп'
-    Assert-True (-not ($html -match '<details open[^>]*><summary>Все ОС')) 'Блок ОС раскрыт'
+    # Списки ОС и групп видны сразу, без общего разворота; раскрываются только отдельные строки
+    Assert-True ($html -match 'class="card osc"><div class="head">.*?</div><div class="note">Всего ОС: [^<]*</div><div class="ou os">') 'Список ОС спрятан или без сводки'
+    Assert-True ($html -match 'class="card privc"><div class="head">.*?</div><div class="note">Групп: [^<]*</div><div class="ou priv"') 'Таблица групп спрятана или без сводки'
     $html | Set-Content -Path (Join-Path -Path $OutPath -ChildPath 'big.html') -Encoding UTF8
 }
 
