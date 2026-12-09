@@ -2570,8 +2570,13 @@ function New-OsCard
         if ($names.Count) { '<details><summary>{0}</summary><div class="chips">{1}</div></details>' -f $cells, (New-Chips $names) }
         else { '<div class="row">{0}</div>' -f $cells }
     }
-    $f = '<div class="card"><div class="head"><b>ОС включённых компьютеров</b>{0}</div><div class="note">Нажмите на ОС, чтобы увидеть компьютеры.</div><div class="ou os">{1}</div></div>'
-    $f -f (New-FoldButtons '.os'), ($rows -join '')
+    # Список свёрнут: в заголовке строки — сколько ОС и сколько из них без поддержки
+    $old = @($osTop | Where-Object { $_.Key -match $OldOs })
+    $oldCount = Get-Sum @($old | ForEach-Object -MemberName Value)
+    $info = if ($old.Count) { ' · без поддержки: {0} ОС, {1} ПК' -f $old.Count, (Format-Num $oldCount) } else { '' }
+    $summary = 'Все ОС · {0}<span>{1}</span>' -f $osTop.Count, $info
+    $f = '<div class="card osc"><div class="head"><b>ОС включённых компьютеров</b>{0}</div><div class="note">Нажмите на ОС, чтобы увидеть компьютеры.</div><details class="fold"><summary>{1}</summary><div class="ou os">{2}</div></details></div>'
+    $f -f (New-FoldButtons '.osc'), $summary, ($rows -join '')
 }
 
 # Функция рисует привилегированные группы по доменам: строка группы раскрывается в участников
@@ -2595,15 +2600,17 @@ function New-PrivCard
             else { '<span>{0}</span>' -f $g.Count }
         }
         $members = @($groups | ForEach-Object { @($_.Members | Where-Object { $_ }) })
-        $summary = '<span class="nm">{0}</span>{1}' -f $groupName, ($cells -join '')
+        $summary = '<span class="nm" title="{0}">{0}</span>{1}' -f $groupName, ($cells -join '')
         if (@($members).Count) { '<details><summary>{0}</summary><div class="chips">{1}</div></details>' -f $summary, (New-Chips $members) }
         else { '<div class="row">{0}</div>' -f $summary }
     }
-    $head = ($domains | ForEach-Object { '<span>{0}</span>' -f (Protect-Html $_) }) -join ''
-    $cols = 'repeat({0}, 72px)' -f $domains.Count
+    $head = ($domains | ForEach-Object { '<span title="{0}">{0}</span>' -f (Protect-Html $_) }) -join ''
+    $cols = 'repeat({0}, minmax(44px, 64px))' -f $domains.Count
+    $total = @($Snap.Priv | Where-Object { $_.Count -gt 0 } | ForEach-Object { @($_.Members | Where-Object { $_ }) } | Select-Object -Unique).Count
+    $summary = 'Группы по доменам · {0}<span> · доменов {1}, разных участников {2}</span>' -f @($rows).Count, $domains.Count, $total
     $note = 'Участников с учётом вложенности. Нажмите на группу, чтобы увидеть состав.'
-    $f = '<div class="card"><div class="head"><b>Привилегированные группы</b>{0}</div><div class="note">{1}</div><div class="ou priv" style="--cols:{2}"><div class="hd"><span>Группа</span>{3}</div>{4}</div></div>'
-    $f -f (New-FoldButtons '.priv'), $note, $cols, $head, ($rows -join '')
+    $f = '<div class="card privc"><div class="head"><b>Привилегированные группы</b>{0}</div><div class="note">{1}</div><details class="fold"><summary>{2}</summary><div class="ou priv" style="--cols:{3}"><div class="hd"><span>Группа</span>{4}</div>{5}</div></details></div>'
+    $f -f (New-FoldButtons '.privc'), $note, $summary, $cols, $head, ($rows -join '')
 }
 
 # Функция рисует карточки сервисов, опубликованных в AD: Exchange, PKI, SCCM, DHCP
@@ -2859,11 +2866,11 @@ button.lnk { border: 0; background: none; color: var(--s1); cursor: pointer; fon
 .bars .fold summary { font-size: 11px; color: var(--ink2); padding: 0; }
 td .fold summary { padding: 0; }
 .gpo summary, .gpo .row, .gpo .hd { grid-template-columns: minmax(0, 1fr) 150px 90px 64px; }
-.os summary, .os .row { grid-template-columns: minmax(0, 1fr) minmax(80px, 40%) 40px; }
+.os summary, .os .row { grid-template-columns: minmax(0, 1fr) minmax(60px, 30%) 44px; }
 .os .t { height: 10px; background: var(--line); border-radius: 4px; } .os .t i { display: block; height: 100%; border-radius: 4px; background: var(--s1); }
 .os .old i { background: var(--bad); }
-.priv summary, .priv .row, .priv .hd { grid-template-columns: minmax(0, 1fr) var(--cols); }
-.ou.os .nm, .ou.priv .nm { overflow: visible; white-space: normal; }
+.priv summary, .priv .row, .priv .hd { grid-template-columns: minmax(150px, 1fr) var(--cols); min-width: max-content; }
+.ou.priv { overflow-x: auto; } .priv .hd span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { color: var(--s1); }
 #lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9; padding: 2vh 2vw; }
 #lb > div { width: 100%; height: 100%; box-sizing: border-box; background: var(--card); border-radius: 12px; padding: 16px; cursor: grab; overflow: hidden; }
