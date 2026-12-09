@@ -2923,17 +2923,17 @@ td .fold summary { padding: 0; }
 .priv summary, .priv .row, .priv .hd { grid-template-columns: minmax(150px, 1fr) var(--cols); min-width: max-content; }
 .ou.priv { overflow-x: auto; } .priv .hd span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { color: var(--s1); }
-#lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9; padding: 2vh 2vw; box-sizing: border-box; }
-#lb .lbw { position: relative; height: 100%; background: var(--card); border-radius: 12px; overflow: hidden; }
-#lb .stage { position: absolute; inset: 0; padding: 16px; box-sizing: border-box; cursor: grab; }
+#lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9; padding: max(2vh, 28px) max(2vw, 28px); box-sizing: border-box; }
+#lb .lbw { position: relative; height: 100%; background: var(--card); border-radius: 12px; }
+#lb .stage { position: absolute; inset: 0; padding: 16px; box-sizing: border-box; border-radius: 12px; overflow: hidden; cursor: grab; }
 #lb .stage:active { cursor: grabbing; } #lb .stage svg.d { width: 100%; height: 100%; }
 #lb .side, #lb .hint { position: absolute; z-index: 2; background: var(--card); border: 1.5px solid var(--s1); box-shadow: 0 4px 18px rgba(0,0,0,.22); }
-#lb .side { top: 64px; right: 14px; max-height: calc(100% - 140px); overflow: auto; border-radius: 10px; padding: 12px 16px; } #lb .side[hidden] { display: none; }
+#lb .side { top: 14px; right: 14px; max-height: calc(100% - 90px); overflow: auto; border-radius: 10px; padding: 12px 16px; } #lb .side[hidden] { display: none; }
 #lb .side .lgd { flex-direction: column; gap: 8px; font-size: 13px; color: var(--ink); }
 #lb .side::before { content: 'Обозначения'; display: block; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
 #lb .hint { bottom: 14px; left: 50%; transform: translateX(-50%); margin: 0; padding: 7px 16px; border-radius: 18px; color: var(--ink2); font-size: 13px; white-space: nowrap; }
 #lb .hint b { color: var(--ink); }
-#lb .close { position: absolute; z-index: 3; top: 12px; right: 14px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--bad); color: #fff; font-size: 20px; line-height: 40px; padding: 0; cursor: pointer; box-shadow: 0 3px 12px rgba(0,0,0,.3); }
+#lb .close { position: absolute; z-index: 3; top: -20px; right: -20px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--bad); color: #fff; font-size: 20px; line-height: 40px; padding: 0; cursor: pointer; box-shadow: 0 3px 12px rgba(0,0,0,.3); }
 #lb .close:hover { filter: brightness(1.15); transform: scale(1.08); }
 #lb[hidden] { display: none; }
 @media (max-width: 600px) { .dias, .two, .svc { grid-template-columns: 1fr; } .dia > div { height: 260px; } }
