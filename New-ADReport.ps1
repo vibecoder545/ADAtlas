@@ -997,58 +997,32 @@ function New-SvgPill
     $f -f [int]($X - $w / 2), [int]($Y - 10), $w, [int]$X, [int]($Y + 4), (Protect-Html $Text)
 }
 
-# Функция рисует легенду строками над схемой. Пункт: вид (box — блок, site — рамка сайта, line — линия),
-# класс, подпись и необязательный маркер стрелки. Возвращает разметку и высоту
+# Функция рисует легенду схемы списком: образец знака и подпись. Пункт: вид (box — блок, site — рамка сайта,
+# line — линия), класс, подпись и необязательный маркер стрелки. Список стоит рядом со схемой, а не внутри неё
 function New-SvgLegend
 {
-    param([object[]]$Items, [double]$X, [double]$Y, [double]$Width)
-    $parts = [System.Collections.Generic.List[string]]::new()
-    $cx = $X + 12
-    $cy = $Y + 20
+    param([object[]]$Items)
+    $rows =
     foreach ($item in $Items)
     {
         $kind, $cls, $text = $item[0..2]
         $marker = if ($item.Count -gt 3) { $item[3] } else { '' }
-        $sample = if ($kind -eq 'line') { 40 } else { 28 }
-        $w = $sample + 10 + 7 * $text.Length + 24
-        if ($cx -gt $X + 12 -and $cx + $w -gt $X + $Width)
-        {
-            $cx = $X + 12
-            $cy += 26
-        }
-        $sx = [int]$cx
-        $sy = [int]$cy
+        $sample =
         switch ($kind)
         {
-            'line' { $parts.Add(('<path class="e {0}" {1} d="M{2} {3} H{4}"/>' -f $cls, $marker, $sx, $sy, ($sx + $sample))) }
-            'site' { $parts.Add(('<g class="site"><rect x="{0}" y="{1}" width="{2}" height="18" rx="5"/></g>' -f $sx, ($sy - 9), $sample)) }
-            default { $parts.Add(('<g class="node {0}"><rect x="{1}" y="{2}" width="{3}" height="18" rx="5"/></g>' -f $cls, $sx, ($sy - 9), $sample)) }
+            'line' { '<path class="e {0}" {1} d="M2 9 H38"/>' -f $cls, $marker }
+            'site' { '<g class="site"><rect x="6" y="1" width="28" height="16" rx="5"/></g>' }
+            default { '<g class="node {0}"><rect x="6" y="1" width="28" height="16" rx="5"/></g>' -f $cls }
         }
-        $parts.Add(('<text class="lg" x="{0}" y="{1}">{2}</text>' -f ($sx + $sample + 10), ($sy + 4), (Protect-Html $text)))
-        $cx += $w
+        '<li><svg class="d" viewBox="0 0 40 18">{0}</svg>{1}</li>' -f $sample, (Protect-Html $text)
     }
-    $h = [int]($cy - $Y + 18)
-    $f = '<g class="legend"><rect class="lgbox" x="{0}" y="{1}" width="{2}" height="{3}" rx="8"/>{4}</g>'
-    @(($f -f [int]$X, [int]$Y, [int]$Width, $h, ($parts -join '')), $h)
+    '<ul class="lgd">{0}</ul>' -f ($rows -join '')
 }
 
-# Функция оборачивает фигуры в svg с полями вокруг заданной области; легенда встаёт строкой над схемой
+# Функция оборачивает фигуры в svg с полями вокруг заданной области; легенда идёт списком после svg
 function New-SvgFrame
 {
     param([double]$X0, [double]$Y0, [double]$X1, [double]$Y1, [string]$Body, [object[]]$Legend)
-    $legendSvg = ''
-    if ($Legend)
-    {
-        # Большая схема ужимается в окне сильнее, поэтому легенда растёт вместе с ней и остаётся читаемой
-        $legendW = [math]::Max(500, $X1 - $X0)
-        $k = [math]::Max(1, $legendW / 1100)
-        $legendSvg, $legendH = New-SvgLegend $Legend 0 0 ($legendW / $k)
-        $shift = [int]($Y0 - 24 - $legendH * $k)
-        $f = '<g transform="translate({0} {1}) scale({2})">{3}</g>'
-        $legendSvg = $f -f [int]$X0, $shift, ([math]::Round($k, 2)).ToString([cultureinfo]::InvariantCulture), $legendSvg
-        $Y0 = $shift
-        $X1 = [math]::Max($X1, $X0 + $legendW)
-    }
     $left = [int]($X0 - 30)
     $top  = [int]($Y0 - 30)
     $vw   = [int]($X1 + 30 - $left)
@@ -1065,8 +1039,9 @@ function New-SvgFrame
         $top -= [int]((300 - $vh) / 2)
         $vh = 300
     }
-    $f = '<svg class="d" viewBox="{0} {1} {2} {3}" data-w="{2}" data-h="{3}" preserveAspectRatio="xMidYMid meet">{4}{5}</svg>'
-    $f -f $left, $top, $vw, $vh, $legendSvg, $Body
+    $legendHtml = if ($Legend) { New-SvgLegend $Legend } else { '' }
+    $f = '<svg class="d" viewBox="{0} {1} {2} {3}" data-w="{2}" data-h="{3}" preserveAspectRatio="xMidYMid meet">{4}</svg>{5}'
+    $f -f $left, $top, $vw, $vh, $Body, $legendHtml
 }
 
 # Функция строит svg по координатам центров узлов одного размера
@@ -2829,7 +2804,7 @@ function New-SummaryHtml
 <div class="chips">$chips</div>
 $($body -join "`n")
 <footer>Исходные данные: <a href="data.json">data.json</a></footer>
-</main><div id="lb" hidden><div></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид · <b>Esc</b> или щелчок вне схемы — закрыть</p></div><script>$PageJs</script></body></html>
+</main><div id="lb" hidden><div class="lbw"><div class="stage"></div><div class="side"></div></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид · <b>Esc</b> или щелчок вне схемы — закрыть</p></div><script>$PageJs</script></body></html>
 "@
 }
 
@@ -2892,7 +2867,10 @@ td small a { color: var(--s1); }
 .iss b { font-variant-numeric: tabular-nums; } .iss small { grid-column: 2 / 4; color: var(--ink2); font-size: 12px; overflow-wrap: anywhere; }
 .iss .ok { display: block; color: var(--ink2); border: 0; padding: 8px 0; }
 .dias { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); }
-.dia { margin: 0; } .dia > div { height: 380px; cursor: zoom-in; } .dia figcaption { margin-top: 10px; font-weight: 600; }
+.dia { margin: 0; } .dia > div { height: 380px; cursor: zoom-in; display: flex; flex-direction: column; } .dia > div > svg.d { flex: 1; min-height: 0; }
+.lgd { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--ink2); }
+.lgd li { display: flex; align-items: center; gap: 6px; white-space: nowrap; } .lgd svg.d { width: 40px; height: 18px; flex: none; }
+.dia .lgd { padding-top: 8px; border-top: 1px solid var(--line); } .dia figcaption { margin-top: 10px; font-weight: 600; }
 .dia figcaption span { display: block; font-weight: 400; font-size: 12px; color: var(--ink2); }
 svg.d { width: 100%; height: 100%; display: block; }
 .d .node rect { fill: var(--card); stroke: var(--mute); stroke-width: 1.5; }
@@ -2947,20 +2925,28 @@ td .fold summary { padding: 0; }
 footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { color: var(--s1); }
 #lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9; padding: 2vh 2vw; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; }
 #lb .hint { margin: 0; align-self: center; padding: 6px 16px; border-radius: 16px; background: var(--card); color: var(--ink); font-size: 14px; }
-#lb > div { width: 100%; flex: 1; min-height: 0; box-sizing: border-box; background: var(--card); border-radius: 12px; padding: 16px; cursor: grab; overflow: hidden; }
-#lb > div:active { cursor: grabbing; }
+#lb .lbw { flex: 1; min-height: 0; display: flex; gap: 10px; }
+#lb .stage { flex: 1; min-width: 0; box-sizing: border-box; background: var(--card); border-radius: 12px; padding: 16px; cursor: grab; overflow: hidden; }
+#lb .stage:active { cursor: grabbing; } #lb .stage svg.d { width: 100%; height: 100%; }
+#lb .side { align-self: flex-start; background: var(--card); border-radius: 12px; padding: 14px 18px; } #lb .side[hidden] { display: none; }
+#lb .side .lgd { flex-direction: column; gap: 10px; font-size: 13px; color: var(--ink); }
+#lb .side::before { content: 'Обозначения'; display: block; font-weight: 600; margin-bottom: 10px; }
 #lb[hidden] { display: none; }
 @media (max-width: 600px) { .dias, .two, .svc { grid-template-columns: 1fr; } .dia > div { height: 260px; } }
 '@
 
 $PageJs =
 @'
-var lb = document.getElementById('lb'), box = lb.firstElementChild, vb0 = null, vb = null, drag = null;
+var lb = document.getElementById('lb'), box = lb.querySelector('.stage'), side = lb.querySelector('.side'), vb0 = null, vb = null, drag = null;
 function apply() { box.firstElementChild.setAttribute('viewBox', vb.join(' ')); }
 document.querySelectorAll('.dia > div').forEach(function (d) {
   d.onclick = function () {
+    var lg = d.querySelector('.lgd');
     box.innerHTML = '';
+    side.innerHTML = '';
     box.appendChild(d.firstElementChild.cloneNode(true));
+    if (lg) side.appendChild(lg.cloneNode(true));
+    side.hidden = !lg;
     vb0 = box.firstElementChild.getAttribute('viewBox').split(' ').map(Number);
     vb = vb0.slice();
     lb.hidden = false;
@@ -2986,6 +2972,7 @@ window.addEventListener('mousemove', function (e) {
 });
 window.addEventListener('mouseup', function () { setTimeout(function () { drag = null; }, 0); });
 box.onclick = function (e) { e.stopPropagation(); if (drag && drag.moved) return; vb = vb0.slice(); apply(); };
+side.onclick = function (e) { e.stopPropagation(); };
 lb.onclick = function () { lb.hidden = true; };
 document.onkeydown = function (e) { if (e.key === 'Escape') lb.hidden = true; };
 var navs = {};
