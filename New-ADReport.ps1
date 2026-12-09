@@ -2927,7 +2927,7 @@ footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { col
 #lb .lbw { position: relative; height: 100%; background: var(--card); border-radius: 12px; overflow: hidden; }
 #lb .stage { position: absolute; inset: 0; padding: 16px; box-sizing: border-box; cursor: grab; }
 #lb .stage:active { cursor: grabbing; } #lb .stage svg.d { width: 100%; height: 100%; }
-#lb .side, #lb .hint { position: absolute; background: var(--card); border: 1.5px solid var(--s1); box-shadow: 0 4px 18px rgba(0,0,0,.22); }
+#lb .side, #lb .hint { position: absolute; z-index: 2; background: var(--card); border: 1.5px solid var(--s1); box-shadow: 0 4px 18px rgba(0,0,0,.22); }
 #lb .side { top: 14px; right: 14px; max-height: calc(100% - 90px); overflow: auto; border-radius: 10px; padding: 12px 16px; } #lb .side[hidden] { display: none; }
 #lb .side .lgd { flex-direction: column; gap: 8px; font-size: 13px; color: var(--ink); }
 #lb .side::before { content: 'Обозначения'; display: block; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
