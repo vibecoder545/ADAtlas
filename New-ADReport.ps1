@@ -2745,7 +2745,11 @@ function New-SummaryHtml
     $forest   = Protect-Html $Snap.Forest
     $date     = Get-Date -Format 'dd.MM.yyyy HH:mm:ss'
     $chips    = New-HeaderChips $Snap
-    $kpi      = '<div class="grid">{0}</div>' -f (New-KpiTiles $Snap)
+    # Плитки идут одним рядом, а на среднем экране — двумя рядами поровну, без одиночного хвоста
+    $tiles    = [string](New-KpiTiles $Snap)
+    $count    = ([regex]::Matches($tiles, 'class="card kpi')).Count
+    $half     = [math]::Ceiling($count / 2)
+    $kpi      = '<div class="grid kpis" style="--n:{0};--h:{1}">{2}</div>' -f $count, $half, $tiles
     $issues   = [string](New-IssueCard $Snap $offNet)
     $diagrams = '<div class="dias">{0}</div>' -f (New-DiagramCards $Snap)
     $domains  = [string](New-DomainCard $Snap)
@@ -2894,7 +2898,7 @@ svg.d { width: 100%; height: 100%; display: block; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; } th { text-align: left; color: var(--ink2); font-weight: 600; font-size: 12px; background: var(--card); }
 th, td { padding: 7px 8px; border-bottom: 1px solid var(--line); } tr:last-child td { border-bottom: 0; }
 td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; } td.n { white-space: nowrap; } td small { display: block; color: var(--ink2); font-size: 11px; }
-.tall { max-height: 520px; overflow: auto; padding-top: 0; } .tall th { position: sticky; top: 0; z-index: 1; padding-top: 14px; }
+
 .tag { display: inline-block; font-size: 11px; border-radius: 4px; padding: 0 6px; margin-right: 4px; background: var(--line); }
 .tag.role { background: var(--s1); color: #fff; } .tag.bad { background: var(--bad); color: #fff; } .tag.warn { background: var(--warn); color: #0b0b0b; }
 .scroll { overflow-x: auto; } td b { white-space: nowrap; }
@@ -2981,6 +2985,11 @@ tbody tr:hover td { background: var(--sc-low); }
 .d .site rect { fill: var(--sc-low); } .d .pill rect { fill: var(--sc-low); }
 #lb { background: rgba(0,0,0,.6); } #lb .lbw { border-radius: 28px; box-shadow: var(--e2); } #lb .stage { border-radius: 28px; padding: 24px; }
 #lb .side, #lb .hint { background: var(--sc-low); } #lb .side { border-radius: 16px; top: 18px; right: 18px; }
+.grid.kpis { grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
+@media (max-width: 1500px) { .grid.kpis { grid-template-columns: repeat(var(--h), minmax(0, 1fr)); } }
+@media (max-width: 900px) { .grid.kpis { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); } }
+/* Прокручиваемая таблица без верхнего отступа: иначе в нём видны строки над прилипшим заголовком */
+.card.tall { max-height: 520px; overflow: auto; padding-top: 0; } .card.tall th { position: sticky; top: 0; z-index: 1; padding-top: 18px; }
 @media (max-width: 600px) { .dias, .two, .svc { grid-template-columns: 1fr; } .dia > div { height: 260px; } }
 '@
 

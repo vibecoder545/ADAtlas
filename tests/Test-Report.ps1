@@ -167,6 +167,16 @@ Invoke-Check 'Холдинг: отчёт' `
     Assert-True ($html -match '<button class="close"') 'Нет кнопки закрытия увеличенной схемы'
     Assert-True ($html -match '<p class="hint">') 'Нет подсказки управления'
 
+    # Прокручиваемая таблица: правило без верхнего отступа должно идти после общего правила карточек, иначе
+    # отступ вернётся и строки будут видны над прилипшим заголовком
+    $cardRule = $html.LastIndexOf('.card { ')
+    $tallRule = $html.IndexOf('.card.tall { max-height: 520px; overflow: auto; padding-top: 0; }')
+    Assert-True ($tallRule -gt $cardRule) 'Отступ над заголовком прокручиваемой таблицы перекрыт стилем карточек'
+
+    # Плитки «Коротко»: в разметке их число, чтобы раскладка делила их на ровные ряды
+    $tileCount = ([regex]::Matches($html, 'class="card kpi')).Count
+    Assert-True ($html -match ('<div class="grid kpis" style="--n:{0};' -f $tileCount)) "Число плиток в разметке не совпадает с $tileCount"
+
     # Тема: светлая по умолчанию, тёмная только переключателем
     Assert-True ($html -match '<input type="checkbox" id="dark">') 'Нет переключателя тёмной темы'
     Assert-True (-not ($html -match 'prefers-color-scheme')) 'Тёмная тема не должна включаться сама'
