@@ -2804,7 +2804,7 @@ function New-SummaryHtml
 <div class="chips">$chips</div>
 $($body -join "`n")
 <footer>Исходные данные: <a href="data.json">data.json</a></footer>
-</main><div id="lb" hidden><div class="lbw"><div class="stage"></div><div class="side"></div></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид · <b>Esc</b> или щелчок вне схемы — закрыть</p></div><script>$PageJs</script></body></html>
+</main><div id="lb" hidden><div class="lbw"><div class="side"></div><div class="stage"></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид · <b>Esc</b> или щелчок вне схемы — закрыть</p></div></div><script>$PageJs</script></body></html>
 "@
 }
 
@@ -2923,14 +2923,15 @@ td .fold summary { padding: 0; }
 .priv summary, .priv .row, .priv .hd { grid-template-columns: minmax(150px, 1fr) var(--cols); min-width: max-content; }
 .ou.priv { overflow-x: auto; } .priv .hd span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { color: var(--s1); }
-#lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9; padding: 2vh 2vw; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; }
-#lb .hint { margin: 0; align-self: center; padding: 6px 16px; border-radius: 16px; background: var(--card); color: var(--ink); font-size: 14px; }
-#lb .lbw { flex: 1; min-height: 0; display: flex; gap: 10px; }
-#lb .stage { flex: 1; min-width: 0; box-sizing: border-box; background: var(--card); border-radius: 12px; padding: 16px; cursor: grab; overflow: hidden; }
+#lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9; padding: 2vh 2vw; box-sizing: border-box; }
+#lb .lbw { position: relative; height: 100%; display: flex; background: var(--card); border-radius: 12px; overflow: hidden; }
+#lb .stage { flex: 1; min-width: 0; padding: 16px 16px 52px; box-sizing: border-box; cursor: grab; }
 #lb .stage:active { cursor: grabbing; } #lb .stage svg.d { width: 100%; height: 100%; }
-#lb .side { align-self: flex-start; background: var(--card); border-radius: 12px; padding: 14px 18px; } #lb .side[hidden] { display: none; }
-#lb .side .lgd { flex-direction: column; gap: 10px; font-size: 13px; color: var(--ink); }
-#lb .side::before { content: 'Обозначения'; display: block; font-weight: 600; margin-bottom: 10px; }
+#lb .side { flex: none; padding: 18px 20px; border-right: 1px solid var(--line); background: var(--page); overflow: auto; } #lb .side[hidden] { display: none; }
+#lb .side .lgd { flex-direction: column; gap: 8px; font-size: 13px; color: var(--ink); }
+#lb .side::before { content: 'Обозначения'; display: block; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+#lb .hint { position: absolute; bottom: 12px; right: 16px; margin: 0; padding: 6px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--page); color: var(--ink2); font-size: 13px; white-space: nowrap; }
+#lb .hint b { color: var(--ink); }
 #lb[hidden] { display: none; }
 @media (max-width: 600px) { .dias, .two, .svc { grid-template-columns: 1fr; } .dia > div { height: 260px; } }
 '@
@@ -2973,6 +2974,7 @@ window.addEventListener('mousemove', function (e) {
 window.addEventListener('mouseup', function () { setTimeout(function () { drag = null; }, 0); });
 box.onclick = function (e) { e.stopPropagation(); if (drag && drag.moved) return; vb = vb0.slice(); apply(); };
 side.onclick = function (e) { e.stopPropagation(); };
+lb.querySelector('.hint').onclick = function (e) { e.stopPropagation(); };
 lb.onclick = function () { lb.hidden = true; };
 document.onkeydown = function (e) { if (e.key === 'Escape') lb.hidden = true; };
 var navs = {};
