@@ -1055,33 +1055,62 @@ function Get-Ellipse
     $pos
 }
 
-# Функция рисует схему леса: дерево доменов и доверия с внешними лесами и доменами
+# Функция возвращает атрибуты стрелок доверия по его направлению
+function Get-TrustMarker
+{
+    param([string]$Direction)
+    switch ($Direction)
+    {
+        'Outbound' { 'marker-end="url(#m3)"' }
+        'Inbound'  { 'marker-start="url(#m3)"' }
+        default    { 'marker-start="url(#m3)" marker-end="url(#m3)"' }
+    }
+}
+
+# Функция рисует схему леса: дерево доменов и доверия с внешними лесами и доменами.
+# Лесные доверия корня — рядом над корнем, остальные внешние доверия — листьями под своим доменом:
+# так линии идут вдоль дерева и не проходят сквозь блоки
 function New-ForestSvg
 {
     param($Snap)
     if (-not @($Snap.Domains).Count) { return }
     $boxW = 240
     $boxH = 76
+    $extH = 52
     $gapX = 40
     $gapY = 70
     $names = @($Snap.Domains | ForEach-Object -MemberName Name)
 
+    # Внешние узлы: над корнем или под доменом, откуда идёт первое доверие
+    $ext = @(Get-ExternalTrust $Snap)
+    $top = [System.Collections.Generic.List[string]]::new()
+    $owner = @{}
+    foreach ($t in ($ext | Sort-Object -Property To))
+    {
+        if ($owner.ContainsKey($t.To) -or $top.Contains($t.To)) { continue }
+        if ($t.Forest -and $t.From -eq $Snap.Root) { $top.Add($t.To) }
+        else { $owner[$t.To] = $t.From }
+    }
+
     # Дерево по родителям: ширина узла = сумма ширин потомков, родитель над центром своих детей
     $kids = @{}
     $roots = [System.Collections.Generic.List[string]]::new()
+    $addKid =
+    {
+        param([string]$Parent, [string]$Kid)
+        if (-not $kids.ContainsKey($Parent)) { $kids[$Parent] = [System.Collections.Generic.List[string]]::new() }
+        $kids[$Parent].Add($Kid)
+    }
     foreach ($d in ($Snap.Domains | Sort-Object -Property Name))
     {
-        if ($d.Parent -and $names -contains $d.Parent)
-        {
-            if (-not $kids.ContainsKey($d.Parent)) { $kids[$d.Parent] = [System.Collections.Generic.List[string]]::new() }
-            $kids[$d.Parent].Add($d.Name)
-        }
-        else
-        {
-            $roots.Add($d.Name)
-        }
+        if ($d.Parent -and $names -contains $d.Parent) { & $addKid $d.Parent $d.Name }
+        else { $roots.Add($d.Name) }
     }
-    $roots = @($roots | Sort-Object -Property { $_ -eq $Snap.Root }, { $_ })
+    foreach ($key in ($owner.Keys | Sort-Object))
+    {
+        & $addKid $owner[$key] "|$key"
+    }
+    $roots = @($roots | Sort-Object -Property { $_ -ne $Snap.Root }, { $_ })
 
     $getWidth =
     {
@@ -1111,22 +1140,19 @@ function New-ForestSvg
         $x += & $getWidth $r
     }
 
-    # Внешние домены и леса: колонками справа от дерева, соседние колонки со сдвигом, чтобы линии проходили между узлами
-    $ext = @(Get-ExternalTrust $Snap)
-    $extNames = @($ext | ForEach-Object -MemberName To | Select-Object -Unique | Sort-Object)
-    $xs = $pos.Values | ForEach-Object { $_[0] } | Measure-Object -Maximum
-    $ys = $pos.Values | ForEach-Object { $_[1] } | Measure-Object -Maximum
-    $right = $xs.Maximum + $boxW + 2 * $gapX
-    $mid = $ys.Maximum / 2
-    $rows = [math]::Min($extNames.Count, [math]::Max(4, [math]::Ceiling([math]::Sqrt($extNames.Count) * 1.5)))
-    $step = $boxH + 24
-    for ($i = 0; $i -lt $extNames.Count; $i++)
+    # Ряд лесных доверий над корнем; длинный ряд делится на два со сдвигом, чтобы линии шли между блоками
+    $rootX = $pos[$roots[0]][0]
+    $perRow = if ($top.Count -gt 6) { [math]::Ceiling($top.Count / 2) } else { $top.Count }
+    $step = $boxW + $gapX
+    for ($i = 0; $i -lt $top.Count; $i++)
     {
-        $col = [math]::Floor($i / $rows)
-        $shift = if ($col % 2) { $step / 2 } else { 0 }
-        $ex = $right + $col * ($boxW + 3 * $gapX)
-        $ey = $mid - ($rows - 1) * $step / 2 + ($i % $rows) * $step + $shift
-        $pos[$extNames[$i]] = @([int]$ex, [int]$ey)
+        $row = [math]::Floor($i / [math]::Max(1, $perRow))
+        $col = $i % [math]::Max(1, $perRow)
+        $inRow = [math]::Min($perRow, $top.Count - $row * $perRow)
+        $shift = if ($row) { $step / 2 } else { 0 }
+        $ex = $rootX - ($inRow - 1) * $step / 2 + $col * $step + $shift
+        $ey = -($boxH / 2 + $gapY + 30 + $extH / 2) - $row * ($extH + 40)
+        $pos["^$($top[$i])"] = @([int]$ex, [int]$ey)
     }
 
     $edges =
@@ -1149,32 +1175,53 @@ function New-ForestSvg
         if ($r -eq $Snap.Root -or -not $pos.ContainsKey($Snap.Root)) { continue }
         $a = $pos[$Snap.Root]
         $b = $pos[$r]
-        $top = [int]($a[1] - $boxH / 2)
+        $y = [int]($a[1] - $boxH / 2)
         $tip = Protect-Html ('{0} ⇄ {1} · другое дерево леса' -f $Snap.Root, $r)
         $f = '<path class="e tree" d="M{0} {1} C{0} {2} {3} {2} {3} {1}"><title>{4}</title></path>'
-        $f -f $a[0], $top, ($top - 70), $b[0], $tip
+        $f -f ($a[0] + 40), $y, ($y - 60), ($b[0] - 40), $tip
     }
-    if ($arcs) { $pos['|arc'] = @($pos[$Snap.Root][0], -60) }
 
+    # Доверия: к листу — вниз от домена, к ряду над корнем — вверх, остальные — дугой сбоку
+    $topIndex = 0
     $trustEdges =
     foreach ($t in $ext)
     {
         if (-not $pos.ContainsKey($t.From)) { continue }
-        $marks =
-        switch ($t.Direction)
-        {
-            'Outbound' { 'marker-end="url(#m3)"' }
-            'Inbound'  { 'marker-start="url(#m3)"' }
-            default    { 'marker-start="url(#m3)" marker-end="url(#m3)"' }
-        }
-        $x1 = [int]($pos[$t.From][0] + $boxW / 2)
-        $y1 = $pos[$t.From][1]
-        $x2 = [int]($pos[$t.To][0] - $boxW / 2)
-        $y2 = $pos[$t.To][1]
-        $m = [int](($x1 + $x2) / 2)
+        $marks = Get-TrustMarker $t.Direction
         $tip = Protect-Html ('{0} → {1} · {2} · {3}' -f $t.From, $t.To, $t.Direction, $t.Type)
+        $a = $pos[$t.From]
+        if ($top.Contains($t.To) -and $t.From -eq $Snap.Root)
+        {
+            # Точки выхода распределены по верхней кромке корня
+            $b = $pos["^$($t.To)"]
+            $sx = [int]($a[0] - $boxW / 2 + $boxW * ($topIndex + 1) / ($top.Count + 1))
+            $topIndex++
+            $y1 = [int]($a[1] - $boxH / 2)
+            $y2 = [int]($b[1] + $extH / 2)
+            $m = [int](($y1 + $y2) / 2)
+            $f = '<path class="e t" {0} d="M{1} {2} C{1} {3} {4} {3} {4} {5}"><title>{6}</title></path>'
+            $f -f $marks, $sx, $y1, $m, $b[0], $y2, $tip
+            continue
+        }
+        $key = "|$($t.To)"
+        if (-not $pos.ContainsKey($key)) { $key = "^$($t.To)" }
+        $b = $pos[$key]
+        if ($owner[$t.To] -eq $t.From)
+        {
+            $y1 = [int]($a[1] + $boxH / 2)
+            $y2 = [int]($b[1] - $extH / 2)
+            $m = [int](($y1 + $y2) / 2)
+            $f = '<path class="e t" {0} d="M{1} {2} C{1} {3} {4} {3} {4} {5}"><title>{6}</title></path>'
+            $f -f $marks, $a[0], $y1, $m, $b[0], $y2, $tip
+            continue
+        }
+
+        # Второе доверие к тому же узлу: от боковой кромки домена дугой
+        $side = if ($b[0] -ge $a[0]) { 1 } else { -1 }
+        $x1 = [int]($a[0] + $side * $boxW / 2)
+        $x2 = [int]($b[0] - $side * $boxW / 2)
         $f = '<path class="e t" {0} d="M{1} {2} C{3} {2} {3} {4} {5} {4}"><title>{6}</title></path>'
-        $f -f $marks, $x1, $y1, $m, $y2, $x2, $tip
+        $f -f $marks, $x1, $a[1], [int](($x1 + $x2) / 2), $b[1], $x2, $tip
     }
 
     $nodes =
@@ -1187,77 +1234,264 @@ function New-ForestSvg
         New-SvgBox $pos[$d.Name][0] $pos[$d.Name][1] $boxW $boxH $lines $cls
     }
     $extNodes =
-    foreach ($e in $extNames)
+    foreach ($key in @($pos.Keys | Where-Object { $_ -match '^[|^]' }))
     {
+        $e = $key.Substring(1)
         $isForest = @($ext | Where-Object { $_.To -eq $e -and $_.Forest }).Count
         $kind = if ($isForest) { 'доверие леса' } else { 'внешнее доверие' }
-        New-SvgBox $pos[$e][0] $pos[$e][1] $boxW 52 @((Get-Short $e 30), $kind) 'ext'
+        New-SvgBox $pos[$key][0] $pos[$key][1] $boxW $extH @((Get-Short $e 30), $kind) 'ext'
     }
 
+    # Рамка считается по самым большим блокам, ряд над корнем учитывается отдельно
+    $xs = $pos.Values | ForEach-Object { $_[0] } | Measure-Object -Minimum -Maximum
+    $ys = $pos.Values | ForEach-Object { $_[1] } | Measure-Object -Minimum -Maximum
+    $y0 = [math]::Min($ys.Minimum - $extH / 2, -$boxH / 2 - 70)
     $body = @($edges) + @($arcs) + @($trustEdges) + @($nodes) + @($extNodes)
-    New-Svg $pos $boxW $boxH ($body -join '')
+    New-SvgFrame ($xs.Minimum - $boxW / 2) $y0 ($xs.Maximum + $boxW / 2) ($ys.Maximum + $boxH / 2) ($body -join '')
 }
 
-# Функция рисует схему сайтов и связей сайтов
+# Функция строит дерево сайтов по связям: корень — сайт в центре сети (меньше всего шагов до самого дальнего),
+# дальше обход в ширину. Возвращает соседей, родителя, глубину, детей, корень дерева каждого сайта и сайты без связей
+function Get-SiteTree
+{
+    param($Snap)
+    $sites = @($Snap.Sites | Sort-Object -Property Name)
+
+    # Граф связей: связь трёх и более сайтов соединяет первый сайт с остальными
+    $adj = @{}
+    foreach ($s in $sites)
+    {
+        $adj[$s.Name] = [System.Collections.Generic.List[string]]::new()
+    }
+    foreach ($l in $Snap.Links)
+    {
+        $ls = @($l.Sites | Where-Object { $adj.ContainsKey($_) })
+        for ($i = 1; $i -lt $ls.Count; $i++)
+        {
+            if (-not $adj[$ls[0]].Contains($ls[$i])) { $adj[$ls[0]].Add($ls[$i]) }
+            if (-not $adj[$ls[$i]].Contains($ls[0])) { $adj[$ls[$i]].Add($ls[0]) }
+        }
+    }
+
+    # Центр — сайт, от которого дальше всего до остальных меньше всего шагов; при равенстве — с большим числом связей
+    $reach = @{}
+    foreach ($s in $sites)
+    {
+        $dist = @{ $s.Name = 0 }
+        $queue = [System.Collections.Generic.Queue[string]]::new()
+        $queue.Enqueue($s.Name)
+        while ($queue.Count)
+        {
+            $cur = $queue.Dequeue()
+            foreach ($n in $adj[$cur])
+            {
+                if ($dist.ContainsKey($n)) { continue }
+                $dist[$n] = $dist[$cur] + 1
+                $queue.Enqueue($n)
+            }
+        }
+        $reach[$s.Name] = ($dist.Values | Measure-Object -Maximum).Maximum
+    }
+
+    # Обход в ширину от центра; несвязанные части — отдельными деревьями
+    $parent = @{}
+    $depth = @{}
+    $kids = @{}
+    $treeOf = @{}
+    $order = @($sites | Sort-Object -Property { $reach[$_.Name] }, { -$adj[$_.Name].Count }, { -@($_.DCs).Count }, Name | ForEach-Object -MemberName Name)
+    $roots = [System.Collections.Generic.List[string]]::new()
+    $alone = [System.Collections.Generic.List[string]]::new()
+    foreach ($start in $order)
+    {
+        if ($depth.ContainsKey($start)) { continue }
+        if (-not $adj[$start].Count)
+        {
+            $alone.Add($start)
+            continue
+        }
+        $roots.Add($start)
+        $depth[$start] = 0
+        $treeOf[$start] = $start
+        $queue = [System.Collections.Generic.Queue[string]]::new()
+        $queue.Enqueue($start)
+        while ($queue.Count)
+        {
+            $cur = $queue.Dequeue()
+            $kids[$cur] = [System.Collections.Generic.List[string]]::new()
+            foreach ($n in ($adj[$cur] | Sort-Object -Property { -$adj[$_].Count }, { $_ }))
+            {
+                if ($depth.ContainsKey($n)) { continue }
+                $depth[$n] = $depth[$cur] + 1
+                $parent[$n] = $cur
+                $treeOf[$n] = $start
+                $kids[$cur].Add($n)
+                $queue.Enqueue($n)
+            }
+        }
+    }
+
+    @{ Adj=$adj; Parent=$parent; Depth=$depth; Kids=$kids; TreeOf=$treeOf; Roots=$roots; Alone=$alone }
+}
+
+# Функция рисует схему сайтов и связей сайтов радиальным деревом: в центре сайт с наибольшим числом связей,
+# вокруг — сайты, связанные с ним, дальше — их филиалы. Каждая ветка получает сектор по числу своих листьев,
+# поэтому регионы не перемешиваются, а линии идут от центра наружу и не пересекают блоки
 function New-SitesSvg
 {
     param($Snap)
-    $boxW = 220
-    $boxH = 76
+    $boxW = 170
+    $boxH = 46
+    $kx   = 1.6
+    $ring = 130
     $sites = @($Snap.Sites | Sort-Object -Property Name)
     if (-not $sites.Count) { return }
 
-    # Звезда: сайт, связанный парными связями с большинством остальных, ставим в центр
-    $deg = @{}
-    foreach ($l in $Snap.Links)
+    $tree = Get-SiteTree $Snap
+    $adj = $tree.Adj
+    $parent = $tree.Parent
+    $depth = $tree.Depth
+    $kids = $tree.Kids
+    $treeOf = $tree.TreeOf
+    $roots = $tree.Roots
+    $alone = $tree.Alone
+
+    $leaves = @{}
+    $countLeaves =
     {
-        if (@($l.Sites).Count -ne 2) { continue }
-        foreach ($s in $l.Sites)
+        param([string]$Name)
+        $sum = 0
+        foreach ($c in $kids[$Name])
         {
-            $deg[$s] = 1 + $deg[$s]
+            $sum += & $countLeaves $c
+        }
+        $leaves[$Name] = [math]::Max(1, $sum)
+        $leaves[$Name]
+    }
+    $angle = @{}
+    $setAngle =
+    {
+        param([string]$Name, [double]$From, [double]$Span)
+        $angle[$Name] = $From + $Span / 2
+        $a = $From
+        foreach ($c in $kids[$Name])
+        {
+            $part = $Span * $leaves[$c] / $leaves[$Name]
+            & $setAngle $c $a $part
+            $a += $part
         }
     }
-    $hub = $null
-    if ($sites.Count -gt 4)
+
+    # Радиус каждого кольца растёт, пока блоки на нём не перестанут перекрываться
+    $pos = @{}
+    $offsetX = 0
+    foreach ($root in $roots)
     {
-        $top = $sites | Sort-Object -Property { -[int]$deg[$_.Name] } | Select-Object -First 1
-        if ([int]$deg[$top.Name] -gt ($sites.Count - 1) / 2) { $hub = $top.Name }
-    }
-    if ($hub)
-    {
-        $others = @($sites | Where-Object { $_.Name -ne $hub } | ForEach-Object -MemberName Name)
-        $pos = Get-Ellipse $others $boxW 1.35 0.75 240
-        $pos[$hub] = @(0, 0)
-    }
-    else
-    {
-        $pos = Get-Ellipse @($sites | ForEach-Object -MemberName Name) $boxW 1.35 0.75
+        [void](& $countLeaves $root)
+        & $setAngle $root (-[math]::PI / 2) (2 * [math]::PI)
+        $members = @($treeOf.Keys | Where-Object { $treeOf[$_] -eq $root })
+        $local = @{}
+        $local[$root] = @(0, 0)
+        $maxDepth = ($members | ForEach-Object { $depth[$_] } | Measure-Object -Maximum).Maximum
+        $radius = 0
+        for ($d = 1; $d -le $maxDepth; $d++)
+        {
+            $level = @($members | Where-Object { $depth[$_] -eq $d } | Sort-Object -Property { $angle[$_] })
+            $stagger = $level.Count -gt 10 -and -not @($level | Where-Object { $kids[$_].Count }).Count
+            $radius = [math]::Max($radius + $ring, $ring * 1.3)
+            for ($try = 0; $try -lt 80; $try++)
+            {
+                for ($i = 0; $i -lt $level.Count; $i++)
+                {
+                    $r = $radius
+                    if ($stagger -and $i % 2) { $r += $ring * 0.7 }
+                    $local[$level[$i]] = @(($r * $kx * [math]::Cos($angle[$level[$i]])), ($r * [math]::Sin($angle[$level[$i]])))
+                }
+                $clash = $false
+                $placed = @($local.Keys)
+                foreach ($a in $level)
+                {
+                    foreach ($b in $placed)
+                    {
+                        if ($a -eq $b) { continue }
+                        $dx = [math]::Abs($local[$a][0] - $local[$b][0])
+                        $dy = [math]::Abs($local[$a][1] - $local[$b][1])
+                        if ($dx -lt $boxW + 16 -and $dy -lt $boxH + 14)
+                        {
+                            $clash = $true
+                            break
+                        }
+                    }
+                    if ($clash) { break }
+                }
+                if (-not $clash) { break }
+                $radius *= 1.08
+            }
+            if ($stagger) { $radius += $ring * 0.7 }
+        }
+
+        # Деревья ставятся слева направо
+        $xs = $local.Values | ForEach-Object { $_[0] } | Measure-Object -Minimum -Maximum
+        foreach ($key in $local.Keys)
+        {
+            $pos[$key] = @([int]($local[$key][0] - $xs.Minimum + $offsetX), [int]$local[$key][1])
+        }
+        $offsetX += $xs.Maximum - $xs.Minimum + $boxW + 80
     }
 
+    # Сайты без связей — рядом под схемой
+    $bottom = 0
+    if ($pos.Count) { $bottom = ($pos.Values | ForEach-Object { $_[1] } | Measure-Object -Maximum).Maximum + $boxH + 70 }
+    $perRow = [math]::Max(4, [math]::Ceiling([math]::Sqrt($alone.Count * 3)))
+    for ($i = 0; $i -lt $alone.Count; $i++)
+    {
+        $pos[$alone[$i]] = @([int](($i % $perRow) * ($boxW + 20)), [int]($bottom + [math]::Floor($i / $perRow) * ($boxH + 20)))
+    }
+    $aloneLabel = ''
+    if ($alone.Count)
+    {
+        $aloneLabel = '<text class="lbl" x="{0}" y="{1}">Сайты без связей</text>' -f [int](-$boxW / 2), [int]($bottom - $boxH / 2 - 12)
+    }
+
+    # Подписи стоимости только у связей, которые отличаются от обычной: обычная указана в углу
+    $labels = @($Snap.Links | ForEach-Object { '{0} · {1} мин' -f $_.Cost, $_.Freq })
+    $common = $labels | Group-Object | Sort-Object -Property Count -Descending | Select-Object -First 1
     $links =
     foreach ($l in $Snap.Links)
     {
         $pts = @($l.Sites | Where-Object { $pos.ContainsKey($_) } | ForEach-Object { , $pos[$_] })
         if ($pts.Count -lt 2) { continue }
         $label = '{0} · {1} мин' -f $l.Cost, $l.Freq
-        $tip = '<title>{0}</title>' -f (Protect-Html ('{0}: {1}' -f $l.Name, ($l.Sites -join ', ')))
-        $f = '<line class="e x" x1="{0}" y1="{1}" x2="{2}" y2="{3}">{4}</line>'
+        $tip = '<title>{0}</title>' -f (Protect-Html ('{0}: {1} · стоимость {2}, раз в {3} мин' -f $l.Name, ($l.Sites -join ', '), $l.Cost, $l.Freq))
+        $showPill = $Snap.Links.Count -le 12 -or $label -ne $common.Name
         if ($pts.Count -eq 2)
         {
-            $f -f $pts[0][0], $pts[0][1], $pts[1][0], $pts[1][1], $tip
-            New-SvgPill (($pts[0][0] + $pts[1][0]) / 2) (($pts[0][1] + $pts[1][1]) / 2) $label
-        }
-        else
-        {
-            # Связь трёх и более сайтов рисуется звездой из общего центра
-            $hx = [int](($pts | ForEach-Object { $_[0] } | Measure-Object -Average).Average)
-            $hy = [int](($pts | ForEach-Object { $_[1] } | Measure-Object -Average).Average)
-            foreach ($pt in $pts)
+            $a = $pts[0]
+            $b = $pts[1]
+            $tree = ($parent[$l.Sites[1]] -eq $l.Sites[0]) -or ($parent[$l.Sites[0]] -eq $l.Sites[1])
+            if ($tree)
             {
-                $f -f $hx, $hy, $pt[0], $pt[1], $tip
+                '<line class="e x" x1="{0}" y1="{1}" x2="{2}" y2="{3}">{4}</line>' -f $a[0], $a[1], $b[0], $b[1], $tip
+                if ($showPill) { New-SvgPill (($a[0] + $b[0]) / 2) (($a[1] + $b[1]) / 2) $label }
+                continue
             }
-            New-SvgPill $hx $hy ('{0} · {1}' -f $l.Name, $label)
+
+            # Связь вне дерева выгибается, чтобы не лечь на радиальные линии
+            $mx = ($a[0] + $b[0]) / 2
+            $my = ($a[1] + $b[1]) / 2
+            $len = [math]::Max(1, [math]::Sqrt(($b[0] - $a[0]) * ($b[0] - $a[0]) + ($b[1] - $a[1]) * ($b[1] - $a[1])))
+            $qx = [int]($mx - ($b[1] - $a[1]) / $len * $len * 0.25)
+            $qy = [int]($my + ($b[0] - $a[0]) / $len * $len * 0.25)
+            '<path class="e x alt" d="M{0} {1} Q{2} {3} {4} {5}">{6}</path>' -f $a[0], $a[1], $qx, $qy, $b[0], $b[1], $tip
+            if ($showPill) { New-SvgPill (($mx + $qx) / 2) (($my + $qy) / 2) $label }
+            continue
         }
+        $hx = [int](($pts | ForEach-Object { $_[0] } | Measure-Object -Average).Average)
+        $hy = [int](($pts | ForEach-Object { $_[1] } | Measure-Object -Average).Average)
+        foreach ($pt in $pts)
+        {
+            '<line class="e x alt" x1="{0}" y1="{1}" x2="{2}" y2="{3}">{4}</line>' -f $hx, $hy, $pt[0], $pt[1], $tip
+        }
+        New-SvgPill $hx $hy ('{0} · {1}' -f $l.Name, $label)
     }
 
     $nodes =
@@ -1265,133 +1499,239 @@ function New-SitesSvg
     {
         $n = @($s.DCs).Count
         $nets = @($s.Subnets)
-        $dcs = "контроллеров: $n"
-        if ($n -le 3) { $dcs = 'DC: {0}' -f (Get-Short ($s.DCs -join ', ') 30) }
-        if (-not $n) { $dcs = 'нет контроллеров' }
-        $net = '⚠ подсетей нет'
-        if ($nets.Count) { $net = 'подсетей: {0} · {1}' -f $nets.Count, (Get-Short $nets[0] 18) }
-
-        $cls = if (-not $nets.Count) { 'warn' } elseif (-not $n) { 'empty' } else { '' }
+        $info = if ($n) { "DC $n" } else { 'нет DC' }
+        $info += if ($nets.Count) { " · подсетей $($nets.Count)" } else { ' · ⚠ нет подсетей' }
+        $cls = if (-not $nets.Count) { 'warn' } elseif (-not $n) { 'empty' } elseif ($roots -contains $s.Name) { 'root' } else { '' }
         $dcList = if ($n) { $s.DCs -join ', ' } else { 'нет' }
         $netList = if ($nets.Count) { $nets -join ', ' } else { 'нет' }
         $tip = "{0}`nDC: {1}`nПодсети: {2}" -f $s.Name, $dcList, $netList
-        New-SvgBox $pos[$s.Name][0] $pos[$s.Name][1] $boxW $boxH @((Get-Short $s.Name 28), $dcs, $net) $cls $tip
+        New-SvgBox $pos[$s.Name][0] $pos[$s.Name][1] $boxW $boxH @((Get-Short $s.Name 22), $info) $cls $tip
     }
-    New-Svg $pos $boxW $boxH ((@($links) + @($nodes)) -join '')
+
+    $legend = ''
+    if ($common -and $Snap.Links.Count -gt 12)
+    {
+        $legend = '<text class="lbl" x="{0}" y="{1}">Связи без подписи: стоимость и частота {2}</text>' -f [int](-$boxW / 2), [int](($pos.Values | ForEach-Object { $_[1] } | Measure-Object -Minimum).Minimum - $boxH / 2 - 16), (Protect-Html $common.Name)
+    }
+    $xs = $pos.Values | ForEach-Object { $_[0] } | Measure-Object -Minimum -Maximum
+    $ys = $pos.Values | ForEach-Object { $_[1] } | Measure-Object -Minimum -Maximum
+    $body = @($links) + @($nodes) + @($aloneLabel, $legend)
+    New-SvgFrame ($xs.Minimum - $boxW / 2) ($ys.Minimum - $boxH / 2 - 30) ($xs.Maximum + $boxW / 2) ($ys.Maximum + $boxH / 2) ($body -join '')
 }
 
-# Функция рисует схему репликации: DC в рамках своих сайтов и соединения между ними
+# Функция рисует схему репликации: рамки сайтов с DC, разложенные по дереву связей сайтов.
+# Центральный сайт сверху, под ним колонка на каждую ветку, внутри колонки — сайты ветки с отступом по глубине.
+# Линия к сайту идёт по левому краю колонки, поэтому не проходит сквозь рамки. Соединения DC разных сайтов
+# сведены в одну линию между сайтами, подробности — во всплывающей подсказке
 function New-ReplSvg
 {
     param($Snap)
-    $boxW     = 150
-    $boxH     = 50
-    $gap      = 40
-    $pad      = 18
-    $head     = 34
-    $frameGap = 50
+    $boxW   = 140
+    $boxH   = 46
+    $gap    = 16
+    $pad    = 14
+    $head   = 30
+    $indent = 28
+    $colGap = 50
+    $rowGap = 26
     $dcs = @($Snap.DCs)
     if (-not $dcs.Count) { return }
 
-    # DC внутри рамок своих сайтов, рамки сеткой: так схема читается и при сотне контроллеров
-    $groups = @($dcs | Group-Object -Property Site | Sort-Object -Property @{ e={$_.Count}; Descending=$true }, Name)
-    $size = @{}
-    $area = 0
-    foreach ($grp in $groups)
+    $bySite = @{}
+    foreach ($grp in ($dcs | Group-Object -Property Site))
     {
-        $n = $grp.Count
-        $cols = [math]::Min($n, [math]::Max(4, [math]::Ceiling([math]::Sqrt($n))))
-        $rows = [math]::Ceiling($n / $cols)
-        $frameW = [math]::Max(240, $cols * $boxW + ($cols - 1) * $gap + 2 * $pad)
-        $frameH = $head + $rows * $boxH + ($rows - 1) * $gap + $pad
-        $size[$grp.Name] = @($cols, $frameW, $frameH)
-        $area += ($frameW + $frameGap) * ($frameH + $frameGap)
+        $bySite[$grp.Name] = @($grp.Group | Sort-Object -Property Short)
+    }
+    $tree = Get-SiteTree $Snap
+    $kids = $tree.Kids
+
+    # В схеме только сайты с DC и сайты, через которые к ним идёт связь
+    $keep = @{}
+    $mark =
+    {
+        param([string]$Name)
+        $has = $bySite.ContainsKey($Name)
+        foreach ($c in $kids[$Name])
+        {
+            if (& $mark $c) { $has = $true }
+        }
+        $keep[$Name] = $has
+        $has
+    }
+    foreach ($r in $tree.Roots)
+    {
+        [void](& $mark $r)
     }
 
-    # Ширина строки под пропорции карточки (примерно 3:2)
-    $widest = ($size.Values | ForEach-Object { $_[1] } | Measure-Object -Maximum).Maximum
-    $rowW = [math]::Max($widest, [math]::Sqrt($area * 1.5))
-
-    $pos  = @{}
-    $site = @{}
-    $x    = 0
-    $y    = 0
-    $rowH = 0
-    $maxX = 0
-    $frames =
-    foreach ($grp in $groups)
+    $size =
     {
-        $cols, $frameW, $frameH = $size[$grp.Name]
-        if ($x -and $x + $frameW -gt $rowW)
-        {
-            $x = 0
-            $y += $rowH + $frameGap
-            $rowH = 0
-        }
-        $label = '{0} · DC: {1}' -f (Get-Short $grp.Name ([int](($frameW - 70) / 7))), $grp.Count
-        $f = '<g class="site"><title>{0}</title><rect x="{1}" y="{2}" width="{3}" height="{4}" rx="12"/><text x="{5}" y="{6}">{7}</text></g>'
-        $f -f (Protect-Html $grp.Name), [int]$x, [int]$y, [int]$frameW, [int]$frameH,
-            [int]($x + 14), [int]($y + 22), (Protect-Html $label)
+        param([string]$Name, [int]$MaxCols)
+        $n = if ($bySite.ContainsKey($Name)) { $bySite[$Name].Count } else { 0 }
+        $cols = [math]::Max(1, [math]::Min($n, $MaxCols))
+        $rows = [math]::Max(1, [math]::Ceiling($n / $cols))
+        @($cols, [int]($cols * $boxW + ($cols - 1) * $gap + 2 * $pad), [int]($head + $rows * $boxH + ($rows - 1) * $gap + $pad))
+    }
 
-        $x0 = $x + ($frameW - ($cols * $boxW + ($cols - 1) * $gap)) / 2
+    $pos = @{}
+    $frame = @{}
+    $place =
+    {
+        param([string]$Name, [double]$X, [double]$Y, [int]$MaxCols)
+        $cols, $w, $h = & $size $Name $MaxCols
+        $frame[$Name] = @([int]$X, [int]$Y, $w, $h)
         $k = 0
-        foreach ($dc in ($grp.Group | Sort-Object -Property Short))
+        foreach ($dc in @($bySite[$Name] | Where-Object { $_ }))
         {
-            $px = $x0 + ($k % $cols) * ($boxW + $gap) + $boxW / 2
-            $py = $y + $head + [math]::Floor($k / $cols) * ($boxH + $gap) + $boxH / 2
+            $px = $X + $pad + ($k % $cols) * ($boxW + $gap) + $boxW / 2
+            $py = $Y + $head + [math]::Floor($k / $cols) * ($boxH + $gap) + $boxH / 2
             $pos[$dc.Short] = @([int]$px, [int]$py)
-            $site[$dc.Short] = $grp.Name
             $k++
         }
-        $x += $frameW + $frameGap
-        $maxX = [math]::Max($maxX, $x - $frameGap)
-        $rowH = [math]::Max($rowH, $frameH)
     }
 
+    # Ветка дерева сверху вниз: сайт, затем его потомки с отступом
+    $stack =
+    {
+        param([string]$Name, [double]$X, [double]$Y, [int]$Level)
+        & $place $Name ($X + $Level * $indent) $Y 2
+        $Y += $frame[$Name][3] + $rowGap
+        foreach ($c in ($kids[$Name] | Where-Object { $keep[$_] }))
+        {
+            $Y = & $stack $c $X $Y ($Level + 1)
+        }
+        $Y
+    }
+
+    $x = 0
+    $bottom = 0
+    $right = 0
+    foreach ($r in ($tree.Roots | Where-Object { $keep[$_] }))
+    {
+        & $place $r $x 0 4
+        $top = $frame[$r][3] + 50
+        $cx = $x
+        foreach ($c in ($kids[$r] | Where-Object { $keep[$_] }))
+        {
+            $end = & $stack $c $cx $top 0
+            $bottom = [math]::Max($bottom, $end)
+            $widest = ($frame.Keys | Where-Object { $frame[$_][0] -ge $cx } | ForEach-Object { $frame[$_][0] + $frame[$_][2] } | Measure-Object -Maximum).Maximum
+            $cx = $widest + $colGap
+        }
+        $bottom = [math]::Max($bottom, $frame[$r][3])
+        $x = [math]::Max($cx, $x + $frame[$r][2] + $colGap)
+        $right = $x - $colGap
+    }
+
+    # Сайты с DC без связей — строкой под схемой
+    $y = $bottom + 30
+    $ax = 0
+    foreach ($name in ($bySite.Keys | Where-Object { -not $frame.ContainsKey($_) } | Sort-Object))
+    {
+        & $place $name $ax $y 2
+        $ax += $frame[$name][2] + $colGap
+        $bottom = [math]::Max($bottom, $y + $frame[$name][3])
+    }
+    $right = [math]::Max($right, $ax - $colGap)
+
+    # Соединения: внутри сайта — стрелки между DC, между сайтами — сводка по паре сайтов
+    $siteOf = @{}
+    foreach ($dc in $dcs)
+    {
+        $siteOf[$dc.Short] = $dc.Site
+    }
     $pairs = @{}
+    $cross = @{}
     foreach ($c in $Snap.Conns)
     {
-        $known = $pos.ContainsKey($c.From) -and $pos.ContainsKey($c.To)
-        if ($known -and $c.From -ne $c.To) { $pairs["$($c.From)>$($c.To)"] = $true }
+        if (-not ($pos.ContainsKey($c.From) -and $pos.ContainsKey($c.To)) -or $c.From -eq $c.To) { continue }
+        $sa = $siteOf[$c.From]
+        $sb = $siteOf[$c.To]
+        if ($sa -eq $sb)
+        {
+            $pairs["$($c.From)>$($c.To)"] = $true
+            continue
+        }
+        $key = @($sa, $sb | Sort-Object) -join '>'
+        if (-not $cross.ContainsKey($key)) { $cross[$key] = [System.Collections.Generic.List[string]]::new() }
+        $cross[$key].Add(('{0} → {1}' -f $c.From, $c.To))
     }
 
     $done = @{}
-    $edges =
+    $inner =
     foreach ($key in $pairs.Keys)
     {
         $a, $b = $key -split '>'
         if ($done.ContainsKey("$b>$a")) { continue }
         $done[$key] = $true
-
-        $x1 = $pos[$a][0]
-        $y1 = $pos[$a][1]
-        $x2 = $pos[$b][0]
-        $y2 = $pos[$b][1]
+        $x1, $y1 = $pos[$a]
+        $x2, $y2 = $pos[$b]
         $len = [math]::Sqrt(($x2 - $x1) * ($x2 - $x1) + ($y2 - $y1) * ($y2 - $y1))
-        if (-not $len) { continue }
         $ux = ($x2 - $x1) / $len
         $uy = ($y2 - $y1) / $len
-
-        # Отступ до края узла: узел приближён эллипсом с полуосями W/2+6 и H/2+6
-        $cut = 1 / [math]::Sqrt([math]::Pow($ux / ($boxW / 2 + 6), 2) + [math]::Pow($uy / ($boxH / 2 + 6), 2))
-        $sx = [int]($x1 + $ux * $cut)
-        $sy = [int]($y1 + $uy * $cut)
-        $ex = [int]($x2 - $ux * $cut)
-        $ey = [int]($y2 - $uy * $cut)
-
-        # Дальние пары выгибаем дугой, чтобы линия не пряталась за соседними DC
-        $bend = if ($len -gt ($boxW + $gap) * 1.2) { $len * 0.18 } else { 0 }
-        $qx = [int](($sx + $ex) / 2 - $uy * $bend)
-        $qy = [int](($sy + $ey) / 2 + $ux * $bend)
-
+        $cut = 1 / [math]::Sqrt([math]::Pow($ux / ($boxW / 2 + 4), 2) + [math]::Pow($uy / ($boxH / 2 + 4), 2))
         $both = $pairs.ContainsKey("$b>$a")
-        $inter = $site[$a] -ne $site[$b]
-        $cls = if ($inter) { 'x' } else { '' }
-        $marker = if ($inter) { 'm2' } else { 'm1' }
-        $start = if ($both) { 'marker-start="url(#{0})"' -f $marker } else { '' }
+        $start = if ($both) { 'marker-start="url(#m1)"' } else { '' }
         $tip = if ($both) { "$a ⇄ $b" } else { "$a → $b" }
-        $f = '<path class="e {0}" {1} marker-end="url(#{2})" d="M{3} {4} Q{5} {6} {7} {8}"><title>{9}</title></path>'
-        $f -f $cls, $start, $marker, $sx, $sy, $qx, $qy, $ex, $ey, (Protect-Html $tip)
+        $f = '<line class="e" {0} marker-end="url(#m1)" x1="{1}" y1="{2}" x2="{3}" y2="{4}"><title>{5}</title></line>'
+        $f -f $start, [int]($x1 + $ux * $cut), [int]($y1 + $uy * $cut), [int]($x2 - $ux * $cut), [int]($y2 - $uy * $cut), (Protect-Html $tip)
+    }
+
+    # Ветки дерева: от корня — общей шиной над колонками, внутри колонки — по левому краю
+    $tip =
+    {
+        param([string]$A, [string]$B)
+        $key = @($A, $B | Sort-Object) -join '>'
+        $list = if ($cross.ContainsKey($key)) { $cross[$key] } else { @() }
+        $text = if ($list.Count) { $list -join "`n" } else { 'нет соединений между DC этих сайтов' }
+        '<title>{0}</title>' -f (Protect-Html ("$A — $B`n$text"))
+    }
+    $wires =
+    foreach ($name in @($frame.Keys))
+    {
+        if (-not $tree.Parent.ContainsKey($name)) { continue }
+        $up = $tree.Parent[$name]
+        if (-not $frame.ContainsKey($up)) { continue }
+        $px, $py, $pw, $ph = $frame[$up]
+        $cx, $cy, $cw, $ch = $frame[$name]
+        $cls = if ((& $tip $up $name) -match 'нет соединений') { 'e x alt' } else { 'e x' }
+        if (-not $tree.Parent.ContainsKey($up))
+        {
+            $busY = $py + $ph + 25
+            $sx = [math]::Min([math]::Max($cx + 20, $px + 20), $px + $pw - 20)
+            '<path class="{0}" d="M{1} {2} V{3} H{4} V{5}">{6}</path>' -f $cls, $sx, ($py + $ph), $busY, ($cx + 20), $cy, (& $tip $up $name)
+            continue
+        }
+        $sx = $px + 14
+        '<path class="{0}" d="M{1} {2} V{3} H{4}">{5}</path>' -f $cls, $sx, ($py + $ph), ($cy + 15), $cx, (& $tip $up $name)
+    }
+
+    # Соединения между сайтами, которые не совпадают с ветками дерева, — пунктирной дугой справа
+    $extra =
+    foreach ($key in $cross.Keys)
+    {
+        $a, $b = $key -split '>'
+        $isTree = ($tree.Parent[$a] -eq $b) -or ($tree.Parent[$b] -eq $a)
+        if ($isTree -or -not ($frame.ContainsKey($a) -and $frame.ContainsKey($b))) { continue }
+        $fa = $frame[$a]
+        $fb = $frame[$b]
+        $x1 = $fa[0] + $fa[2]
+        $y1 = $fa[1] + 15
+        $x2 = $fb[0] + $fb[2]
+        $y2 = $fb[1] + 15
+        if ($fb[0] -gt $fa[0] + $fa[2]) { $x2 = $fb[0] }
+        $qx = [int](($x1 + $x2) / 2)
+        $qy = [int]([math]::Min($y1, $y2) - 40)
+        '<path class="e t" d="M{0} {1} Q{2} {3} {4} {5}">{6}</path>' -f $x1, $y1, $qx, $qy, $x2, $y2, (& $tip $a $b)
+    }
+
+    $frames =
+    foreach ($name in $frame.Keys)
+    {
+        $fx, $fy, $fw, $fh = $frame[$name]
+        $n = if ($bySite.ContainsKey($name)) { $bySite[$name].Count } else { 0 }
+        $label = '{0} · DC: {1}' -f (Get-Short $name ([int](($fw - 50) / 7))), $n
+        $f = '<g class="site"><title>{0}</title><rect x="{1}" y="{2}" width="{3}" height="{4}" rx="10"/><text x="{5}" y="{6}">{7}</text></g>'
+        $f -f (Protect-Html $name), $fx, $fy, $fw, $fh, ($fx + 12), ($fy + 20), (Protect-Html $label)
     }
 
     $nodes =
@@ -1399,6 +1739,7 @@ function New-ReplSvg
     {
         $state = $dc.IP
         $cls = ''
+        if ($dc.RODC) { $state = "RODC · $($dc.IP)" }
         if ($Snap.Down -contains $dc.Short)
         {
             $state = '⚠ недоступен'
@@ -1409,10 +1750,11 @@ function New-ReplSvg
             $state = '⚠ ошибок: {0}' -f $Snap.Fail[$dc.Short]
             $cls = 'bad'
         }
-        $tip = "{0}`n{1}`n{2}" -f $dc.Name, $dc.Site, $dc.IP
+        $tip = "{0}`n{1}`n{2}`n{3}" -f $dc.Name, $dc.Site, $dc.IP, $dc.OS
         New-SvgBox $pos[$dc.Short][0] $pos[$dc.Short][1] $boxW $boxH @($dc.Short, (Get-Short $state 22)) $cls $tip
     }
-    New-SvgFrame 0 0 $maxX ($y + $rowH) ((@($frames) + @($edges) + @($nodes)) -join '')
+    $body = @($wires) + @($extra) + @($frames) + @($inner) + @($nodes)
+    New-SvgFrame 0 0 $right $bottom ($body -join '')
 }
 
 # Функция рисует дерево из узлов с полями Id, Parent, Lines и Cls
@@ -1897,7 +2239,11 @@ function New-IssueCard
         $f = '<details class="{0}"><summary><em></em><span>{1}</span><b>{2}</b><small>{3}</small></summary><div class="chips">{4}</div></details>'
         $f -f $x.Lvl, (Protect-Html $x.Text), (Format-Num $x.Count), $preview, (New-Chips $x.Items)
     }
-    if (-not $rows) { $rows = '<div class="ok">Замечаний нет.</div>' }
+    # Две независимые колонки: раскрытая строка растёт вниз в своей колонке и не перескакивает в соседнюю
+    $rows = @($rows)
+    $half = [math]::Ceiling($rows.Count / 2)
+    $columns = '<div>{0}</div><div>{1}</div>' -f ($rows[0..($half - 1)] -join ''), (@($rows | Select-Object -Skip $half) -join '')
+    if (-not $rows.Count) { $columns = '<div class="ok">Замечаний нет.</div>' }
 
     # Фильтр по уровню: кнопка «Все» и по кнопке на каждый уровень, у которого есть замечания
     $levels = @(@('bad', 'важно'), @('warn', 'стоит проверить'), @('info', 'к сведению'))
@@ -1910,7 +2256,7 @@ function New-IssueCard
     $all = '<button class="on" data-lvl="">все · {0}</button>' -f $issues.Count
     $note = 'Проверок: {0}. Нажмите на строку, чтобы открыть весь список.' -f $state.Checks
     $f = '<div class="card"><div class="head"><div class="lvls">{0}{1}</div>{2}</div><div class="note">{3}</div><div class="iss">{4}</div></div>'
-    $f -f $all, ($filter -join ''), (New-FoldButtons '.iss'), $note, ($rows -join '')
+    $f -f $all, ($filter -join ''), (New-FoldButtons '.iss'), $note, $columns
 }
 
 # Функция рисует карточки схем, пропуская пустые
@@ -1926,8 +2272,8 @@ function New-DiagramCards
     $diagrams =
     @(
         @('Лес и доверия', 'Синяя рамка: корень леса. Оранжевый пунктир: доверия с другими лесами и доменами, стрелка указывает, кому доверяют.', $forestSvg),
-        @('Сайты и связи', 'На линиях: стоимость и интервал репликации. Бледные: сайты без DC, жёлтая рамка: сайт без подсетей. Наведите на сайт для списка подсетей.', $sitesSvg),
-        @('Репликация', 'Рамки: сайты. Стрелка: откуда куда идёт репликация. Серые линии внутри сайта, синие между сайтами, красная рамка: проблемы.', $replSvg),
+        @('Сайты и связи', 'В центре — главный сайт, ветки — регионы. На линиях: стоимость и интервал, если они отличаются от обычных. Пунктирная рамка: сайт без DC, жёлтая: без подсетей. Наведите на сайт для списка подсетей.', $sitesSvg),
+        @('Репликация', 'Рамки: сайты по веткам связей. Стрелки внутри сайта: соединения между DC; синие линии: соединения между сайтами, пунктир — нет соединений DC. Красная рамка: проблемы. Наведите на линию для списка соединений.', $replSvg),
         @('Центр сертификации', "Иерархия CA из AD. Красная рамка: сертификат CA истёк или истекает за $CaDays дней.", $caSvg),
         @('Exchange', 'Организация, DAG и серверы. Красная рамка: версия без поддержки (всё, кроме Exchange SE).', $exchangeSvg)
     )
@@ -2059,7 +2405,7 @@ function New-DcCard
 "@
 }
 
-# Функция рисует список подсетей, сгруппированный по сайтам
+# Функция рисует подсети по сайтам: сетка сайтов, каждый раскрывается в свои подсети
 function New-NetCard
 {
     param($Snap)
@@ -2073,8 +2419,9 @@ function New-NetCard
         $title = if ($g.Name) { Protect-Html $g.Name } else { '<span class="hot">⚠ без сайта</span>' }
         New-Fold $title @($g.Group | ForEach-Object -MemberName Name | Sort-Object)
     }
-    $f = '<div class="card"><b>Подсети по сайтам</b> <span class="sub">· всего {0}</span><div class="box">{1}</div></div>'
-    $f -f (Format-Num @($Snap.Subnets).Count), ($list -join '')
+    $head = '<b>Подсети по сайтам</b> <span class="sub">· сайтов {0}, подсетей {1}</span>' -f $groups.Count, (Format-Num @($Snap.Subnets).Count)
+    $f = '<div class="card"><div class="head"><span>{0}</span>{1}</div><div class="nets">{2}</div></div>'
+    $f -f $head, (New-FoldButtons '.nets'), ($list -join '')
 }
 
 # Функция рисует размещение разделов приложений по DC
@@ -2357,7 +2704,7 @@ function New-SummaryHtml
     $nets  = [string](New-NetCard $Snap)
     $parts = [string](New-PartitionCard $Snap)
     $sites = ''
-    if ($nets -or $parts) { $sites = '<div class="two">{0}{1}</div>' -f $nets, $parts }
+    if ($nets -or $parts) { $sites = '{0}<div style="margin-top:12px">{1}</div>' -f $nets, $parts }
     $accounts = '{0}<div class="two" style="margin-top:12px">{1}{2}</div>' -f (New-AccountCards $Snap), (New-OsCard $Snap), (New-PrivCard $Snap)
 
     # Раздел: якорь, подпись на панели, заголовок, содержимое; пустые разделы пропускаются
@@ -2451,8 +2798,8 @@ nav.top a:hover, nav.top a.on { border-color: var(--s1); color: var(--s1); }
 h2 { scroll-margin-top: 90px; }
 a.kpi { color: inherit; text-decoration: none; } a.kpi:hover { border-color: var(--s1); }
 td small a { color: var(--s1); }
-.iss { columns: 440px 2; column-gap: 32px; margin-top: 10px; }
-.iss > details, .iss > div { break-inside: avoid; border-bottom: 1px solid var(--line); }
+.iss { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 0 32px; align-items: start; margin-top: 10px; }
+.iss details { border-bottom: 1px solid var(--line); }
 .iss summary { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 2px 10px; padding: 8px 0; align-items: baseline; cursor: pointer; list-style: none; }
 .iss summary::-webkit-details-marker { display: none; }
 .iss summary b::after { content: ' ▸'; color: var(--ink2); font-weight: 400; } .iss details[open] summary b::after { content: ' ▾'; }
@@ -2471,7 +2818,8 @@ td small a { color: var(--s1); }
 svg.d { width: 100%; height: 100%; display: block; }
 .d .node rect { fill: var(--card); stroke: var(--mute); stroke-width: 1.5; }
 .d .root rect { stroke: var(--s1); stroke-width: 2.5; } .d .ext rect { stroke: var(--s2); stroke-dasharray: 6 4; }
-.d .bad rect { stroke: var(--bad); stroke-width: 2.5; } .d .bad text.s { fill: var(--bad); } .d .empty { opacity: .55; }
+.d .bad rect { stroke: var(--bad); stroke-width: 2.5; } .d .bad text.s { fill: var(--bad); } .d .empty rect { stroke-dasharray: 5 4; }
+.d text.lbl { text-anchor: start; fill: var(--ink2); font-size: 13px; font-weight: 600; } .d .e.alt { stroke-dasharray: 8 5; }
 .d .warn rect { stroke: var(--warn); stroke-width: 2.5; }
 .d text { text-anchor: middle; fill: var(--ink); font: 12px "Segoe UI", sans-serif; } .d text.h { font-weight: 600; font-size: 14px; }
 .d text.s { fill: var(--ink2); }
@@ -2503,7 +2851,9 @@ button.lnk { border: 0; background: none; color: var(--s1); cursor: pointer; fon
 .box { max-height: 340px; overflow: auto; margin-top: 10px; }
 .fold summary { cursor: pointer; padding: 4px 0; font-size: 13px; } .fold summary span { color: var(--ink2); }
 .fold .chips, .iss .chips, .ou .chips { max-height: 260px; overflow: auto; align-content: flex-start; }
-.fold .chips { margin: 2px 0 8px 16px; } .ou .chips { margin: 4px 0 8px 20px; }
+.fold .chips { margin: 2px 0 8px 16px; }
+.nets { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0 24px; align-items: start; margin-top: 8px; }
+.nets .fold { border-bottom: 1px solid var(--line); } .nets .fold .chips { margin-left: 0; } .ou .chips { margin: 4px 0 8px 20px; }
 .chip.more { border-style: dashed; }
 .folds { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 6px; }
 .bars .fold summary { font-size: 11px; color: var(--ink2); padding: 0; }
@@ -2515,24 +2865,46 @@ td .fold summary { padding: 0; }
 .priv summary, .priv .row, .priv .hd { grid-template-columns: minmax(0, 1fr) var(--cols); }
 .ou.os .nm, .ou.priv .nm { overflow: visible; white-space: normal; }
 footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { color: var(--s1); }
-#lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); overflow: auto; z-index: 9; padding: 2vh 2vw; }
-#lb > div { margin: auto; width: max-content; background: var(--card); border-radius: 12px; padding: 16px; cursor: zoom-out; }
+#lb { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9; padding: 2vh 2vw; }
+#lb > div { width: 100%; height: 100%; box-sizing: border-box; background: var(--card); border-radius: 12px; padding: 16px; cursor: grab; overflow: hidden; }
+#lb > div:active { cursor: grabbing; } #lb::after { content: 'Колесо — масштаб, перетаскивание — сдвиг, щелчок — исходный вид, Esc — закрыть'; position: fixed; bottom: 6px; left: 0; right: 0; text-align: center; color: #ddd; font-size: 12px; }
 #lb[hidden] { display: none; }
 @media (max-width: 600px) { .dias, .two, .svc { grid-template-columns: 1fr; } .dia > div { height: 260px; } }
 '@
 
 $PageJs =
 @'
-var lb = document.getElementById('lb'), box = lb.firstElementChild, fit = true;
-function size() {
-  var s = box.firstElementChild;
-  s.style.width = fit ? 'calc(96vw - 32px)' : s.getAttribute('data-w') + 'px';
-  s.style.height = fit ? 'calc(96vh - 32px)' : s.getAttribute('data-h') + 'px';
-}
+var lb = document.getElementById('lb'), box = lb.firstElementChild, vb0 = null, vb = null, drag = null;
+function apply() { box.firstElementChild.setAttribute('viewBox', vb.join(' ')); }
 document.querySelectorAll('.dia > div').forEach(function (d) {
-  d.onclick = function () { box.innerHTML = ''; box.appendChild(d.firstElementChild.cloneNode(true)); fit = true; size(); lb.hidden = false; };
+  d.onclick = function () {
+    box.innerHTML = '';
+    box.appendChild(d.firstElementChild.cloneNode(true));
+    vb0 = box.firstElementChild.getAttribute('viewBox').split(' ').map(Number);
+    vb = vb0.slice();
+    lb.hidden = false;
+  };
 });
-box.onclick = function (e) { e.stopPropagation(); fit = !fit; size(); };
+box.addEventListener('wheel', function (e) {
+  e.preventDefault();
+  var r = box.getBoundingClientRect(), k = e.deltaY > 0 ? 1.2 : 1 / 1.2;
+  var s = Math.max(vb[2] / r.width, vb[3] / r.height);
+  var px = vb[0] + (e.clientX - r.left - (r.width - vb[2] / s) / 2) * s, py = vb[1] + (e.clientY - r.top - (r.height - vb[3] / s) / 2) * s;
+  var w = Math.min(Math.max(vb[2] * k, vb0[2] / 20), vb0[2] * 2), f = w / vb[2];
+  vb = [px - (px - vb[0]) * f, py - (py - vb[1]) * f, w, vb[3] * f];
+  apply();
+}, { passive: false });
+box.onmousedown = function (e) { drag = { x: e.clientX, y: e.clientY, vb: vb.slice(), moved: false }; e.preventDefault(); };
+window.addEventListener('mousemove', function (e) {
+  if (!drag) return;
+  var r = box.getBoundingClientRect(), s = Math.max(vb[2] / r.width, vb[3] / r.height);
+  var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+  vb = [drag.vb[0] - dx * s, drag.vb[1] - dy * s, vb[2], vb[3]];
+  apply();
+});
+window.addEventListener('mouseup', function () { setTimeout(function () { drag = null; }, 0); });
+box.onclick = function (e) { e.stopPropagation(); if (drag && drag.moved) return; vb = vb0.slice(); apply(); };
 lb.onclick = function () { lb.hidden = true; };
 document.onkeydown = function (e) { if (e.key === 'Escape') lb.hidden = true; };
 var navs = {};
@@ -2549,7 +2921,7 @@ document.querySelectorAll('.lvls button').forEach(function (b) {
   b.addEventListener('click', function () {
     var lvl = b.getAttribute('data-lvl');
     b.parentNode.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === b); });
-    document.querySelectorAll('.iss > details').forEach(function (d) { d.hidden = !!lvl && !d.classList.contains(lvl); });
+    document.querySelectorAll('.iss details').forEach(function (d) { d.hidden = !!lvl && !d.classList.contains(lvl); });
   });
 });
 document.querySelectorAll('button[data-all]').forEach(function (b) {

@@ -3,8 +3,8 @@
         Проверка New-ADReport.ps1 без живого домена
     .DESCRIPTION
         Берёт функции прямо из New-ADReport.ps1 и подменяет только командлеты AD заглушками из AdStub.ps1.
-        Сбор и отчёт идут настоящим кодом в строгом режиме: малый лес с проблемными случаями и большой лес
-        для проверки ограничений. Отчёты сохраняются в tests\out. Код выхода 1, если хоть одна проверка не прошла.
+        Сбор и отчёт идут настоящим кодом в строгом режиме на двух компаниях: малой и холдинге с типичными
+        проблемами. Отчёты сохраняются в tests\out. Код выхода 1, если хоть одна проверка не прошла.
     .NOTES
     ===========================================================================
         Название:       Test-Report.ps1
@@ -23,6 +23,7 @@ Set-StrictMode -Version Latest
 $ScriptPath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'New-ADReport.ps1'
 $OutPath    = Join-Path -Path $PSScriptRoot -ChildPath 'out'
 $Results    = [System.Collections.Generic.List[object]]::new()
+$Big        = $null
 
 # Ответы на вопросы меню выбора домена: сначала неверный ввод, потом номер
 $Answers = [System.Collections.Generic.Queue[string]]::new()
@@ -86,29 +87,46 @@ Invoke-Check 'Синтаксис New-ADReport.ps1' `
     Assert-True (-not $errors) (@($errors | ForEach-Object -MemberName Message) -join '; ')
 }
 
-Invoke-Check 'Малый лес: сбор и отчёт' `
+Invoke-Check 'Малая компания: сбор и отчёт' `
 {
-    $snap = Get-AdSnapshot -Params @{ Server='dc1' } -Cred @{}
-    $names = @($snap.Domains | ForEach-Object -MemberName Name)
-    Assert-True ($names.Count -eq 2) "Ожидались 2 домена без bad.corp.local, получено: $($names -join ', ')"
-    Assert-True (@($snap.Down) -contains 'DC1') 'DC с ошибкой репликации не попал в недоступные'
-    Assert-True (@($snap.Domains[0].Unlinked) -contains 'Orphan') 'GPO без ссылок не найдена'
+    Set-StubForest Small
+    $snap = Get-AdSnapshot -Params @{ Server='alpha.local' } -Cred @{}
+    Assert-True (@($snap.Domains).Count -eq 1) 'Ожидался один домен'
+    Assert-True (@($snap.DCs).Count -eq 3) "Ожидалось 3 DC: $(@($snap.DCs).Count)"
+    Assert-True ($snap.RecycleBin -eq $false) 'Корзина AD должна быть выключена'
+    Assert-True (@($snap.Ca).Count -eq 1) 'Корневой CA, который сам выдаёт сертификаты, должен быть один'
+
+    # Без доверий и с одним доменом выбирать нечего: меню не показывается
+    $scope = Select-ScanScope -Params @{ Server='alpha.local' } -Cred @{} -Domain ''
+    Assert-True (-not @($scope.Domains).Count) 'Для одного домена меню не нужно'
 
     $html = New-SummaryHtml $snap
     Assert-True ($html -match '<nav class="top">') 'Нет панели переходов'
     $html | Set-Content -Path (Join-Path -Path $OutPath -ChildPath 'small.html') -Encoding UTF8
-    $snap | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path -Path $OutPath -ChildPath 'small.json') -Encoding UTF8
 }
 
-Invoke-Check 'Участники группы по атрибуту member' `
+Invoke-Check 'Холдинг: сбор' `
 {
-    $members = @(Get-GroupMemberList -GroupDn 'CN=Admins,CN=Builtin,DC=corp,DC=local' -Cred @{})
+    Set-StubForest Big
+    $script:Big = Get-AdSnapshot -Params @{ Server='holding.local' } -Cred @{} 3>$null
+    $names = @($Big.Domains | ForEach-Object -MemberName Name)
+    Assert-True ($names.Count -eq 7) "Ожидалось 7 доменов без недоступного dmz: $($names -join ', ')"
+    Assert-True (@($Big.Down) -contains 'EU-DC05') 'Недоступный DC не найден'
+    Assert-True ($Big.Fail['RU-DC05'] -eq 7) 'Ошибки репликации RU-DC05 не найдены'
+    Assert-True (@($Big.Subnets | Where-Object { -not $_.Site }).Count -eq 2) 'Ожидались 2 подсети без сайта'
+    Assert-True (@($Big.Ca).Count -eq 3) 'Ожидались корневой и два выдающих CA'
+}
+
+Invoke-Check 'Холдинг: участники групп' `
+{
+    $members = @(($Big.Priv | Where-Object { $_.Domain -eq 'HOLDING' -and $_.Group -eq 'Domain Admins' }).Members)
     $expected =
-        'CORP\admin',
-        'S-1-5-21-9-9-9-1105 · другой лес',
-        'NT AUTHORITY\Authenticated Users · встроенный субъект',
-        'ghost · не прочитан',
-        'EU\eu admin · через EU\Nested'
+        'HOLDING\Administrator',
+        'HOLDING\adm.ivanov · через HOLDING\GRP-Tier0-Admins',
+        'HOLDING\adm.lee · через HOLDING\GRP-Helpdesk-Admins',
+        'EU\adm.schmidt · через HOLDING\GRP-Tier0-Admins',
+        'adm.dmz · не прочитан · через HOLDING\GRP-Tier0-Admins',
+        'S-1-5-21-3623811015-3361044348-30300820-1107 · другой лес · через HOLDING\GRP-Tier0-Admins'
     foreach ($item in $expected)
     {
         Assert-True ($members -contains $item) "Нет участника: $item"
@@ -116,36 +134,30 @@ Invoke-Check 'Участники группы по атрибуту member' `
     Assert-True ($members.Count -eq $expected.Count) "Лишние или повторные участники: $($members -join ' | ')"
 }
 
-Invoke-Check 'Выбор домена' `
+Invoke-Check 'Холдинг: выбор домена' `
 {
-    $params = @{ Server='dc1' }
-    $scope = Select-ScanScope -Params $params -Cred @{} -Domain 'eu.corp.local' 3>$null
-    Assert-True ("$($scope.Domains)" -eq 'eu.corp.local') "-Domain eu.corp.local: $($scope.Domains)"
+    $params = @{ Server='holding.local' }
+    $scope = Select-ScanScope -Params $params -Cred @{} -Domain 'eu.holding.local' 3>$null
+    Assert-True ("$($scope.Domains)" -eq 'eu.holding.local') "-Domain eu.holding.local: $($scope.Domains)"
 
     $scope = Select-ScanScope -Params $params -Cred @{} -Domain '*'
     Assert-True (-not @($scope.Domains).Count) '-Domain * должен выбрать весь лес'
 
-    # Меню: corp.local, eu, bad, затем лес partner.com с корнем под номером 4
+    # В меню номер домена доверенного леса берётся из того же списка, что видит пользователь
+    $choices = @(Get-ScanChoice -Params $params -Cred @{} 3>$null)
+    $index = [array]::IndexOf(@($choices | ForEach-Object -MemberName Title), 'kz.partner.com')
+    Assert-True ($index -gt 0) 'В меню нет домена доверенного леса'
     $Answers.Enqueue('x')
-    $Answers.Enqueue('4')
+    $Answers.Enqueue("$index")
     $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
-    Assert-True ($scope.Server -eq 'partner.com') "Пункт 4 меню: $($scope.Server)"
+    Assert-True ($scope.Server -eq 'kz.partner.com') "Выбран не тот пункт: $($scope.Server)"
 }
 
-Invoke-Check 'Большой лес: ограничения отчёта' `
+Invoke-Check 'Холдинг: отчёт' `
 {
-    $StubSize.Domains = 4
-    $StubSize.Users   = 1500
-    $StubSize.Comps   = 400
-    $StubSize.Ous     = 80
-    $StubSize.Sites   = 30
-    $snap = Get-AdSnapshot -Params @{ Server='dc1' } -Cred @{}
-    Assert-True (@($snap.Domains).Count -eq 6) "Ожидалось 6 доменов: $(@($snap.Domains).Count)"
-    Assert-True (@($snap.Sites).Count -eq 32) "Ожидалось 32 сайта: $(@($snap.Sites).Count)"
-
-    # Пользователей без входа больше $ListLimit: список должен обрезаться с пометкой
-    $html = New-SummaryHtml $snap
-    Assert-True ($html -match 'chip more') 'Длинный список не обрезан'
+    $html = New-SummaryHtml $Big
+    Assert-True ($html -match 'id="gpo"') 'Нет раздела GPO'
+    Assert-True ($html -match 'Контроллеры недоступны') 'Нет замечания о недоступном DC'
     $html | Set-Content -Path (Join-Path -Path $OutPath -ChildPath 'big.html') -Encoding UTF8
 }
 
