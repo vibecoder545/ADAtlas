@@ -11,7 +11,7 @@
         Автор:          Vibe Coder
         Организация:
         Изменен:        10.12.2026
-        Версия:         1.1.0
+        Версия:         1.2.0
     ===========================================================================
 #>
 
@@ -73,10 +73,10 @@ function Read-Host
 #region Загрузка
 
 # Из скрипта берутся все функции и настройки, кроме Main: он требует модуль AD и пишет отчёт
-$text = [System.IO.File]::ReadAllText($ScriptPath)
-$start = $text.IndexOf('#region Конфигурация')
-$end = $text.IndexOf('#region Main')
-. ([scriptblock]::Create($text.Substring($start, $end - $start)))
+$ScriptText  = [System.IO.File]::ReadAllText($ScriptPath)
+$RegionStart = $ScriptText.IndexOf('#region Конфигурация')
+$RegionEnd   = $ScriptText.IndexOf('#region Main')
+. ([scriptblock]::Create($ScriptText.Substring($RegionStart, $RegionEnd - $RegionStart)))
 . (Join-Path -Path $PSScriptRoot -ChildPath 'AdStub.ps1')
 New-Item -ItemType Directory -Path $OutPath -Force | Out-Null
 
@@ -152,6 +152,61 @@ Invoke-Check 'Холдинг: сбор' `
     Assert-True (Test-OldOs 'Windows 11 23H2') 'Windows 11 23H2 должна быть без поддержки'
     Assert-True (@($Big.Subnets | Where-Object { -not $_.Site }).Count -eq 2) 'Ожидались 2 подсети без сайта'
     Assert-True (@($Big.Ca).Count -eq 3) 'Ожидались корневой и два выдающих CA'
+
+    # Корневой CA продлён, и первым в AD лежит старый сертификат: в отчёт идёт действующий
+    $root = @($Big.Ca | Where-Object { $_.Kind -eq 'root' })
+    Assert-True ($root.Count -eq 1 -and $root[0].Days -gt 0) "Корневой CA взят по старому сертификату: $($root.NotAfter)"
+
+    # Снимок целиком ложится в data.json: глубины хватает, вместо данных нет имён типов
+    $json = $Big | ConvertTo-Json -Depth 6
+    Assert-True ($json -notmatch 'System\.Collections') 'В data.json вместо данных попали имена типов'
+    Assert-True (@(($json | ConvertFrom-Json).Domains).Count -eq 7) 'data.json не читается обратно'
+}
+
+Invoke-Check 'Холдинг: сбой посреди сбора домена' `
+{
+    # В us.holding.local не читаются доверия, когда пользователи и компьютеры уже прочитаны
+    Set-StubForest Big
+    $StubModel.NoTrusts = @('us.holding.local')
+    try { $snap = Get-AdSnapshot -Params @{ Server='holding.local' } -Cred @{} 3>$null }
+    finally { $StubModel.NoTrusts = @() }
+    $names = @($snap.Domains | ForEach-Object -MemberName Name)
+    Assert-True ($names -notcontains 'us.holding.local') 'Домен со сбоем попал в таблицу доменов'
+    Assert-True (@($snap.Skipped | Where-Object { $_ -like 'us.holding.local:*' }).Count -eq 1) 'Сбой домена не записан'
+
+    # Итоги сходятся с таблицей доменов: от домена со сбоем ничего не осталось
+    $users = $snap.Users.Active + $snap.Users.Stale + $snap.Users.Disabled
+    $byDomain = Get-Sum @($snap.Domains | ForEach-Object -MemberName Users)
+    Assert-True ($users -eq $byDomain) "Пользователей в итогах $users, по доменам $byDomain"
+    Assert-True (-not @($snap.DCs | Where-Object { $_.Domain -eq 'us.holding.local' }).Count) 'DC домена со сбоем остались в таблице'
+    Assert-True (-not @($snap.Priv | Where-Object { $_.Domain -eq 'US' }).Count) 'Группы домена со сбоем остались в отчёте'
+
+    $html = New-SummaryHtml $snap
+    Assert-True ($html -match 'Домены не прочитаны') 'Нет замечания о непрочитанном домене'
+}
+
+Invoke-Check 'Холдинг: один домен' `
+{
+    $eu = Get-AdSnapshot -Params @{ Server='holding.local' } -Cred @{} -Only 'eu.holding.local' 3>$null
+    Assert-True (@($eu.Domains).Count -eq 1) 'Ожидался один домен'
+
+    # Реплики разделов считаются только на DC выбранного домена, зон чужих доменов нет
+    $card = [string](New-PartitionCard $eu)
+    Assert-True ($card -notmatch 'DomainDnsZones\.(<wbr>)?(ru|asia|us|retail|shop|holding)') 'Показаны зоны невыбранных доменов'
+    $counts = @([regex]::Matches($card, '<span class="n">(\d+) / (\d+)</span>'))
+    Assert-True ($counts.Count -gt 0) 'Нет разделов приложений'
+    foreach ($c in $counts)
+    {
+        $have = [int]$c.Groups[1].Value
+        $want = [int]$c.Groups[2].Value
+        Assert-True ($want -gt 0 -and $have -le $want) "Реплик больше, чем ожидается: $have / $want"
+    }
+
+    # Домен не из этого леса — понятная ошибка, а не пустой отчёт
+    $msg = ''
+    try { [void](Get-AdSnapshot -Params @{ Server='holding.local' } -Cred @{} -Only 'nope.local' 3>$null) }
+    catch { $msg = "$_" }
+    Assert-True ($msg -like '*не найден в лесу*') "Неизвестный домен не дал ошибки: $msg"
 }
 
 Invoke-Check 'Холдинг: участники групп' `
@@ -259,10 +314,17 @@ Invoke-Check 'Холдинг: отчёт' `
     $noButtons = @($cards | Where-Object { $_ -match '<details' -and $_ -notmatch 'data-all=' } | ForEach-Object { $_.Substring(0, [math]::Min(80, $_.Length)) })
     Assert-True (-not $noButtons.Count) "Карточки без кнопок разворота: $($noButtons -join ' | ')"
 
+    # Кнопки дерева OU не трогают карточки ОС и групп, у которых тоже класс ou
+    Assert-True ($html -match 'data-for="\.ou\.tree"' -and $html -match '<div class="ou tree">') 'У дерева OU нет своего класса для кнопок'
 
     # Плитки «Коротко»: в разметке их число, чтобы раскладка делила их на ровные ряды
     $tileCount = ([regex]::Matches($html, 'class="card kpi')).Count
     Assert-True ($html -match ('<div class="grid kpis" style="--n:{0};' -f $tileCount)) "Число плиток в разметке не совпадает с $tileCount"
+
+    # Плитка ведёт только к разделу, который есть в отчёте
+    $targets = @([regex]::Matches($html, 'class="card kpi[^"]*" href="#(\w+)"') | ForEach-Object { $_.Groups[1].Value })
+    $lost = @($targets | Where-Object { $html -notmatch ('<h2 id="{0}">' -f $_) })
+    Assert-True (-not $lost.Count) "Плитки ведут на несуществующие разделы: $($lost -join ', ')"
 
     # Всё, что сворачивается, по умолчанию свёрнуто
     Assert-True ($html -notmatch '<details[^>]*open') 'Есть блоки, раскрытые по умолчанию'
@@ -271,7 +333,6 @@ Invoke-Check 'Холдинг: отчёт' `
     Assert-True ($html -match '<input type="checkbox" id="dark">') 'Нет переключателя тёмной темы'
     Assert-True (-not ($html -match 'prefers-color-scheme')) 'Тёмная тема не должна включаться сама'
 
-    # Свёрнутые по умолчанию блоки и колонки замечаний
     # Списки ОС и групп видны сразу, без общего разворота; раскрываются только отдельные строки
     Assert-True ($html -match 'class="card osc"><div class="head">.*?</div><div class="note">Всего ОС: [^<]*</div><div class="ou os">') 'Список ОС спрятан или без сводки'
     Assert-True ($html -match 'class="card privc"><div class="head">.*?</div><div class="note">Групп: [^<]*</div><div class="ou priv"') 'Таблица групп спрятана или без сводки'
@@ -282,9 +343,9 @@ Invoke-Check 'Холдинг: отчёт' `
 
 #region Main
 
-$failed = @($Results | Where-Object { -not $_.Ok })
-$color = if ($failed.Count) { 'Red' } else { 'Green' }
-Write-Host -Object ('Проверок: {0}, не прошло: {1}. Отчёты: {2}' -f $Results.Count, $failed.Count, $OutPath) -ForegroundColor $color
-if ($failed.Count) { exit 1 }
+$Failed = @($Results | Where-Object { -not $_.Ok })
+$Color = if ($Failed.Count) { 'Red' } else { 'Green' }
+Write-Host -Object ('Проверок: {0}, не прошло: {1}. Отчёты: {2}' -f $Results.Count, $Failed.Count, $OutPath) -ForegroundColor $Color
+if ($Failed.Count) { exit 1 }
 
 #endregion Main

@@ -16,9 +16,12 @@
         Автор:          Vibe Coder
         Организация:
         Изменен:        10.12.2026
-        Версия:         2.1.0
+        Версия:         2.2.0
     ===========================================================================
 #>
+
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
 
 #region Конфигурация
 
@@ -120,7 +123,7 @@ function New-Stub
 function Get-StubDn
 {
     param([string]$Name)
-    'DC=' + ($Name -replace '\.', ',DC=')
+    'DC={0}' -f ($Name -replace '\.', ',DC=')
 }
 
 # Функция возвращает DNS-имя домена по DN объекта
@@ -607,7 +610,7 @@ function Add-StubGroups
     Add-StubObject "CN=Print Operators,CN=Builtin,$dn" 'group' 'BUILTIN\Print Operators' @("CN=S-1-5-11,$fsp")
     if ($m.Domains.Count -lt 2) { return }
 
-    # В холдинге Tier0 собирает сложные случаи: другой домен леса, недоступный домен, другой лес.
+    # В холдинге Tier0 собирает сложные случаи: другой домен леса, недоступный домен, другой лес
     # Helpdesk вложена в Tier0, а Tier0 — в Helpdesk: такая ошибка встречается в живых доменах
     $euAdmin = 'CN=adm.schmidt,OU=Admins,OU={0},{1}' -f $Spec.Company, (Get-StubDn "eu.$($m.Forest)")
     $dmzAdmin = 'CN=adm.dmz,CN=Users,{0}' -f (Get-StubDn "dmz.$($m.Forest)")
@@ -692,14 +695,17 @@ function Add-StubServices
         # Корпоративный корневой CA выдаёт сертификаты сам: он есть в обоих контейнерах
         $cert = New-StubCert "$company-CA" 2500 $null
         $m.Issuing.Add(@{ Name="$company-CA"; Host="ca01.$($m.Forest)"; Cert=$cert.RawData; Templates=@('User', 'Machine', 'WebServer', 'DomainController') })
-        $m.RootCas.Add(@{ Name="$company-CA"; Cert=$cert.RawData })
+        $m.RootCas.Add(@{ Name="$company-CA"; Certs=@(, $cert.RawData) })
     }
     if ($Spec.Pki -eq 'two-tier')
     {
         $root = New-StubCert "$company-ROOT-CA" 3650 $null
+
+        # Корневой CA продлён: в AD рядом с действующим сертификатом лежит истёкший, и он идёт первым
+        $oldRoot = New-StubCert "$company-ROOT-CA" -30 $null
         $sub1 = New-StubCert "$company-SUB-CA1" 120 $root
         $sub2 = New-StubCert "$company-SUB-CA2" 1500 $root
-        $m.RootCas.Add(@{ Name="$company-ROOT-CA"; Cert=$root.RawData })
+        $m.RootCas.Add(@{ Name="$company-ROOT-CA"; Certs=@($oldRoot.RawData, $root.RawData) })
         $m.Issuing.Add(@{ Name="$company-SUB-CA1"; Host="pki01.$($m.Forest)"; Cert=$sub1.RawData; Templates=@($m.Templates | Select-Object -First 9) })
         $m.Issuing.Add(@{ Name="$company-SUB-CA2"; Host="pki02.$($m.Forest)"; Cert=$sub2.RawData; Templates=@($m.Templates | Select-Object -Skip 4) })
     }
@@ -728,8 +734,8 @@ function Add-StubIntraTrust
 # Функция строит модель леса по описанию компании и делает её текущей для заглушек
 function Set-StubForest
 {
-    param([ValidateSet('Small', 'Big')][string]$Profile)
-    $spec = $StubProfiles[$Profile]
+    param([ValidateSet('Small', 'Big')][string]$Company)
+    $spec = $StubProfiles[$Company]
     $script:StubModel =
     @{
         Rnd         = [System.Random]::new(42)
@@ -742,6 +748,7 @@ function Set-StubForest
         NoRepl      = @($spec['NoRepl'] | Where-Object { $_ })
         Fail        = @{}
         ReplicaSkip = @($spec['ReplicaSkip'] | Where-Object { $_ })
+        NoTrusts    = @()
         Forests     = @{}
         Sites       = [System.Collections.Generic.List[hashtable]]::new()
         SiteIndex   = @{}
@@ -897,11 +904,12 @@ function Get-ADDefaultDomainPasswordPolicy
     New-Stub @{ MinPasswordLength=12; LockoutThreshold=10 }
 }
 
-# Заглушка Get-ADTrust
+# Заглушка Get-ADTrust; в доменах из NoTrusts доверия не читаются: так проверяется сбой посреди сбора домена
 function Get-ADTrust
 {
     param($Server, $Credential, $Filter)
     $d = Get-StubDomain $Server
+    if ($StubModel.NoTrusts -contains $d.Name) { throw "Домен $($d.Name): отказано в доступе" }
     foreach ($t in $d.Trusts)
     {
         $trust =
@@ -1118,7 +1126,7 @@ function Get-StubSearch
         {
             foreach ($ca in $m.RootCas)
             {
-                New-Stub @{ Name=$ca.Name; cACertificate=@(, $ca.Cert); dNSHostName=$null; certificateTemplates=$null }
+                New-Stub @{ Name=$ca.Name; cACertificate=@($ca.Certs); dNSHostName=$null; certificateTemplates=$null }
             }
         }
         'CN=Certificate Templates,*'

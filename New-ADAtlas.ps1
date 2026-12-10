@@ -18,7 +18,7 @@
         Автор:          Vibe Coder
         Организация:
         Изменен:        10.12.2026
-        Версия:         1.2.0
+        Версия:         1.3.0
     ===========================================================================
 #>
 
@@ -56,14 +56,18 @@ $PrivOrder =
 $OsSoonDays = 180
 
 # Конец расширенной поддержки: шаблон названия ОС и дата. Берётся первая подходящая строка; пустая дата — срок
-# не известен. У Windows 10 и 11 в названии выпуск по номеру сборки (см. $OsRelease): LTSC 2019 и 2021 в AD
-# называются одинаково. Даты Windows 11 — для Enterprise и Education, у Pro и Home поддержка короче
+# не известен. У Windows 10 и 11 и у Windows Server без года в названии выпуск по номеру сборки (см. $OsRelease):
+# LTSC 2019 и 2021 в AD называются одинаково, а серверы полугодового канала — просто Windows Server
+# Даты Windows 11 — для Enterprise и Education, у Pro и Home поддержка короче
 $OsEnd =
     @('Server (2000|2003|2008)', '2020-01-14'),
     @('Server 2012', '2023-10-10'),
     @('Server 2016', '2027-01-12'),
     @('Server 2019', '2029-01-09'),
     @('Server 2022', '2031-10-14'),
+    @('Server 2025', '2034-11-14'),
+    @('^Windows Server (1709|1803|1809|1903|1909|2004|20H2)$', '2022-08-09'),
+    @('^Windows Server 23H2$', '2025-10-24'),
     @('^Windows (2000|XP|Vista|7|8)\b', '2023-01-10'),
     @('^Windows 10 IoT .*LTS.* 1809$', '2029-01-09'),
     @('^Windows 10 IoT .*LTS.* 21H2$', '2032-01-13'),
@@ -75,9 +79,13 @@ $OsEnd =
     @('^Windows 10\b', '2025-10-14'),
     @('^Windows 11 21H2$', '2024-10-08'),
     @('^Windows 11 22H2$', '2025-10-14'),
-    @('^Windows 11 23H2$', '2026-11-10')
+    @('^Windows 11 IoT .*LTS', '2034-10-10'),
+    @('^Windows 11 .*LTS', '2029-10-09'),
+    @('^Windows 11 23H2$', '2026-11-10'),
+    @('^Windows 11 24H2$', '2027-10-12'),
+    @('^Windows 11 25H2$', '2028-10-10')
 
-# Выпуски Windows 10 и 11 по номеру сборки: в названии ОС из AD их нет
+# Выпуски Windows 10, 11 и Windows Server без года по номеру сборки: в названии ОС из AD их нет
 $OsRelease =
 @{
     10240 = '1507'
@@ -97,6 +105,7 @@ $OsRelease =
     22000 = '21H2'
     22621 = '22H2'
     22631 = '23H2'
+    25398 = '23H2'
     26100 = '24H2'
     26200 = '25H2'
 }
@@ -141,12 +150,12 @@ function Format-Num
     '{0:N0}' -f $Value
 }
 
-# Функция возвращает значение компонента DN по номеру
+# Функция возвращает значение компонента DN по номеру, без экранирования: Smith\, John -> Smith, John
 function Get-Rdn
 {
     param([string]$Dn, [int]$Index)
     $parts = @($Dn -split '(?<!\\),')
-    if ($Index -lt $parts.Count) { $parts[$Index] -replace '^\w+=' }
+    if ($Index -lt $parts.Count) { $parts[$Index] -replace '^\w+=' -replace '\\(.)', '$1' }
 }
 
 # Функция возвращает DN родительского объекта
@@ -178,7 +187,7 @@ function Get-ServerHost
 function ConvertTo-OuPath
 {
     param([string]$Dn)
-    $ous = @($Dn -split '(?<!\\),' | Where-Object { $_ -like 'OU=*' } | ForEach-Object { $_ -replace '^OU=' })
+    $ous = @($Dn -split '(?<!\\),' | Where-Object { $_ -like 'OU=*' } | ForEach-Object { $_ -replace '^OU=' -replace '\\(.)', '$1' })
     [array]::Reverse($ous)
     $ous -join '/'
 }
@@ -198,8 +207,10 @@ function ConvertTo-OsName
     if (-not $name -or $name -eq 'unknown') { return 'Не указана' }
     $name = $name.Trim()
 
-    # OperatingSystemVersion выглядит как 10.0 (19045): по сборке виден выпуск Windows 10 и 11
-    if ($name -match '^Windows 1[01]\b' -and $Version -match '\((\d+)\)' -and $OsRelease.ContainsKey([int]$Matches[1]))
+    # OperatingSystemVersion выглядит как 10.0 (19045): по сборке виден выпуск Windows 10, 11
+    # и сервера полугодового канала, у которого в названии нет года
+    $byBuild = $name -match '^Windows 1[01]\b' -or $name -eq 'Windows Server'
+    if ($byBuild -and $Version -match '\((\d+)\)' -and $OsRelease.ContainsKey([int]$Matches[1]))
     {
         $name = '{0} {1}' -f $name, $OsRelease[[int]$Matches[1]]
     }
@@ -239,7 +250,11 @@ function Get-OsSoonTag
 function ConvertTo-ExVersion
 {
     param([string]$Serial)
-    if ($Serial -notmatch 'Version (\d+)\.(\d+) \(Build (\d+)\.(\d+)') { return $Serial }
+    if ($Serial -notmatch 'Version (\d+)\.(\d+) \(Build (\d+)\.(\d+)')
+    {
+        if ($Serial) { return "версия не определена: $Serial" }
+        return 'версия не определена'
+    }
     $major = [int]$Matches[1]
     $minor = [int]$Matches[2]
     $build = [int]$Matches[3]
@@ -255,6 +270,13 @@ function ConvertTo-ExVersion
     if ($major -eq 15 -and $minor -eq 2) { $name = 'Exchange 2019' }
     if ($major -eq 15 -and $minor -eq 2 -and $build -ge 2562) { $name = 'Exchange SE' }
     '{0} · {1}.{2}.{3}.{4}' -f $name, $major, $minor, $build, $rev
+}
+
+# Функция проверяет, что версия Exchange известна и снята с поддержки: поддерживается только Exchange SE
+function Test-OldExchange
+{
+    param([string]$Version)
+    $Version -match '^Exchange ' -and $Version -notmatch '^Exchange SE'
 }
 
 # Функция переводит IPv4-адрес в число
@@ -273,12 +295,14 @@ function Test-Subnet
     $net, $bits = $Cidr -split '/'
     $addr = $null
     $base = $null
+    $len = 0
     if (-not [ipaddress]::TryParse($Ip, [ref]$addr) -or -not [ipaddress]::TryParse("$net", [ref]$base)) { return $false }
+    if (-not [int]::TryParse("$bits", [ref]$len) -or $len -lt 0 -or $len -gt 32) { return $false }
 
     $v4 = [System.Net.Sockets.AddressFamily]::InterNetwork
     if ($addr.AddressFamily -ne $v4 -or $base.AddressFamily -ne $v4) { return $false }
 
-    $mask = [int64]([math]::Pow(2, 32) - [math]::Pow(2, 32 - [int]$bits))
+    $mask = [int64]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $len))
     ((ConvertTo-IpNumber $addr) -band $mask) -eq ((ConvertTo-IpNumber $base) -band $mask)
 }
 
@@ -315,9 +339,15 @@ function Get-GpLinkCount
 function Get-CaInfo
 {
     param($Entry, [string]$Kind)
-    $raw = @($Entry.cACertificate)
-    if (-not $raw.Count -or $null -eq $raw[0]) { return }
-    $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$raw[0])
+
+    # После продления CA в атрибуте лежат и старые сертификаты, в любом порядке: берётся самый свежий
+    $certs =
+    foreach ($raw in @($Entry.cACertificate | Where-Object { $_ }))
+    {
+        [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$raw)
+    }
+    $cert = @($certs | Sort-Object -Property NotAfter -Descending) | Select-Object -First 1
+    if (-not $cert) { return }
 
     [pscustomobject] `
     @{
@@ -363,9 +393,13 @@ function Get-OffNetDc
     foreach ($dc in $Snap.DCs)
     {
         if (-not $dc.IP) { continue }
-        $nets = @($Snap.Sites | Where-Object { $_.Name -eq $dc.Site } | ForEach-Object { $_.Subnets })
+        $nets = @($Snap.Sites |
+            Where-Object { $_.Name -eq $dc.Site } |
+            ForEach-Object { $_.Subnets } |
+            Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+/\d+$' })
 
         # Сайт без подсетей — отдельное замечание, второй раз о том же не говорим
+        # IPv6-подсети для IPv4-адреса DC ничего не решают: сайт только с ними тоже пропускается
         if (-not $nets.Count) { continue }
         if (-not @($nets | Where-Object { Test-Subnet $dc.IP $_ }).Count) { $result[$dc.Name] = $true }
     }
@@ -400,20 +434,40 @@ function Get-GroupMemberList
         $seen[$dn] = $true
 
         $domain = Get-DnDomain $dn
-        $group = Get-ADObject -Server $domain @Cred -Identity $dn -Properties member, objectSid
+
+        # Корневую группу не прочитать — ошибка уходит наверх; вложенную — она остаётся строкой списка
+        try
+        {
+            $group = Get-ADObject -Server $domain @Cred -Identity $dn -Properties member, objectSid
+        }
+        catch
+        {
+            if ($dn -eq $GroupDn) { throw }
+            $result.Add(('{0} · группа не прочитана{1}' -f (Get-Rdn $dn), $via))
+            continue
+        }
         $sidText = "$($group.objectSid)"
+        $primary = @()
         if ($sidText -like 'S-1-5-21-*')
         {
             $rid = $sidText -replace '^.+-'
-            foreach ($p in Get-ADObject -Server $domain @Cred -LDAPFilter "(primaryGroupID=$rid)" -Properties 'msDS-PrincipalName')
+            try
             {
-                $pDn = $p.DistinguishedName
-                if ($seen.ContainsKey($pDn)) { continue }
-                $seen[$pDn] = $true
-                $pName = $p.'msDS-PrincipalName'
-                if (-not $pName) { $pName = Get-Rdn $pDn }
-                $result.Add(('{0} · основная группа{1}' -f $pName, $via))
+                $primary = @(Get-ADObject -Server $domain @Cred -LDAPFilter "(primaryGroupID=$rid)" -Properties 'msDS-PrincipalName')
             }
+            catch
+            {
+                $result.Add(('{0} · основная группа: участники не прочитаны{1}' -f (Get-Rdn $dn), $via))
+            }
+        }
+        foreach ($p in $primary)
+        {
+            $pDn = $p.DistinguishedName
+            if ($seen.ContainsKey($pDn)) { continue }
+            $seen[$pDn] = $true
+            $pName = $p.'msDS-PrincipalName'
+            if (-not $pName) { $pName = Get-Rdn $pDn }
+            $result.Add(('{0} · основная группа{1}' -f $pName, $via))
         }
         foreach ($m in @($group.member))
         {
@@ -504,6 +558,7 @@ function Get-AdSnapshot
         Conns      = @()
         Partitions = @()
         Fail       = @{}
+        Skipped    = [System.Collections.Generic.List[string]]::new()
         Down       = [System.Collections.Generic.List[string]]::new()
         NoRepl     = [System.Collections.Generic.List[string]]::new()
         Ca         = @()
@@ -531,7 +586,11 @@ function Get-AdSnapshot
         $dsDn = "CN=Directory Service,CN=Windows NT,CN=Services,$cfgNc"
         $snap.Tombstone = (Get-ADObject @Params -Identity $dsDn -Properties tombstoneLifetime).tombstoneLifetime
     }
-    catch { }
+    catch
+    {
+        # -1: прочитать не удалось; $null — атрибут не задан, и действует срок по умолчанию
+        $snap.Tombstone = -1
+    }
 
     # Где привязана каждая политика: сайты, корни доменов, OU. Что не встретилось ни разу, то GPO без ссылок
     $gpLinks = @{}
@@ -557,7 +616,7 @@ function Get-AdSnapshot
     }
     $siteObjs = @(Get-ADObject @Params @siteParams)
 
-    # Серверы сайтов с NTDS Settings — все DC леса: по DN сервера находится DNS-имя DC.
+    # Серверы сайтов с NTDS Settings — все DC леса: по DN сервера находится DNS-имя DC
     # Короткие имена DC в разных доменах могут совпадать, поэтому дальше DC везде различаются по DNS-имени
     $srvMap = @{}
     $forestDcs = [System.Collections.Generic.List[object]]::new()
@@ -592,18 +651,45 @@ function Get-AdSnapshot
 
     $doms = @($forest.Domains)
     if ($Only) { $doms = @($doms | Where-Object { $Only -contains $_ }) }
+    if (-not $doms.Count)
+    {
+        $msg = 'Домен {0} не найден в лесу {1}. Домены леса: {2}'
+        throw ($msg -f ($Only -join ', '), $forest.Name, (@($forest.Domains) -join ', '))
+    }
     $i = 0
     foreach ($name in $doms)
     {
         Write-Progress -Activity 'ADAtlas: сбор данных' -Status "Домен $name" -PercentComplete (100 * $i / $doms.Count)
         $i++
         $srv = @{ Server=$name } + $Cred
+
+        # Данные домена копятся отдельно и попадают в снимок только целиком: сбой на середине не оставит
+        # в общих итогах половину домена, которого нет в таблице доменов
+        $acc =
+        [pscustomobject] `
+        @{
+            Users   = @{ Active=0; Stale=0; Disabled=0; NoExpire=0 }
+            Comps   = @{ Active=0; Stale=0; Disabled=0 }
+            Groups  = 0
+            OS      = @{}
+            OsHosts = @{}
+            Lists   = @{}
+            DCs     = [System.Collections.Generic.List[object]]::new()
+            Trusts  = [System.Collections.Generic.List[object]]::new()
+            Priv    = [System.Collections.Generic.List[object]]::new()
+            Sccm    = [System.Collections.Generic.List[object]]::new()
+            Links   = [System.Collections.Generic.List[object]]::new()
+        }
+        foreach ($key in $lists.Keys)
+        {
+            $acc.Lists[$key] = [System.Collections.Generic.List[string]]::new()
+        }
         try
         {
             $adDomain = Get-ADDomain @srv
             $dn = $adDomain.DistinguishedName
             $root = Get-ADObject @srv -Identity $dn -Properties gPLink, 'ms-DS-MachineAccountQuota'
-            & $addLinks $root.gPLink $adDomain.DNSRoot
+            $acc.Links.Add(@($root.gPLink, $adDomain.DNSRoot))
             $inUsers = [System.Collections.Generic.List[string]]::new()
             $inComps = [System.Collections.Generic.List[string]]::new()
 
@@ -666,8 +752,8 @@ function Get-AdSnapshot
                 $login = '{0}\{1}' -f $adDomain.NetBIOSName, $u.SamAccountName
                 if (-not $u.Enabled)
                 {
-                    $snap.Users.Disabled++
-                    $lists.UsersDisabled.Add($login)
+                    $acc.Users.Disabled++
+                    $acc.Lists.UsersDisabled.Add($login)
                     continue
                 }
 
@@ -675,17 +761,17 @@ function Get-AdSnapshot
                 $stale = $u.LastLogonTimestamp -lt $cutFt -and $u.whenCreated -lt $cut
                 if ($stale)
                 {
-                    $snap.Users.Stale++
-                    $lists.UsersStale.Add(('{0} ({1})' -f $login, (Format-LogonDate $u.LastLogonTimestamp)))
+                    $acc.Users.Stale++
+                    $acc.Lists.UsersStale.Add(('{0} ({1})' -f $login, (Format-LogonDate $u.LastLogonTimestamp)))
                 }
                 else
                 {
-                    $snap.Users.Active++
+                    $acc.Users.Active++
                 }
                 if ($u.PasswordNeverExpires)
                 {
-                    $snap.Users.NoExpire++
-                    $lists.UsersNoExpire.Add($login)
+                    $acc.Users.NoExpire++
+                    $acc.Lists.UsersNoExpire.Add($login)
                 }
 
                 # RID < 1000: встроенные Administrator, Guest, krbtgt и т. п.
@@ -707,25 +793,25 @@ function Get-AdSnapshot
                 $pcName = '{0}\{1}' -f $adDomain.NetBIOSName, $c.Name
                 if (-not $c.Enabled)
                 {
-                    $snap.Comps.Disabled++
-                    $lists.CompsDisabled.Add($pcName)
+                    $acc.Comps.Disabled++
+                    $acc.Lists.CompsDisabled.Add($pcName)
                     continue
                 }
 
                 $os = ConvertTo-OsName $c.OperatingSystem $c.OperatingSystemVersion
-                $snap.OS[$os] = 1 + $snap.OS[$os]
-                if (-not $snap.OsHosts.ContainsKey($os)) { $snap.OsHosts[$os] = [System.Collections.Generic.List[string]]::new() }
-                $snap.OsHosts[$os].Add($pcName)
+                $acc.OS[$os] = 1 + $acc.OS[$os]
+                if (-not $acc.OsHosts.ContainsKey($os)) { $acc.OsHosts[$os] = [System.Collections.Generic.List[string]]::new() }
+                $acc.OsHosts[$os].Add($pcName)
 
                 $stale = $c.LastLogonTimestamp -lt $cutFt -and $c.whenCreated -lt $cut
                 if ($stale)
                 {
-                    $snap.Comps.Stale++
-                    $lists.CompsStale.Add(('{0} ({1})' -f $pcName, (Format-LogonDate $c.LastLogonTimestamp)))
+                    $acc.Comps.Stale++
+                    $acc.Lists.CompsStale.Add(('{0} ({1})' -f $pcName, (Format-LogonDate $c.LastLogonTimestamp)))
                 }
                 else
                 {
-                    $snap.Comps.Active++
+                    $acc.Comps.Active++
                 }
                 if ($par -eq $cnComps)
                 {
@@ -736,7 +822,7 @@ function Get-AdSnapshot
 
             foreach ($g in Get-ADGroup @srv -Filter *)
             {
-                $snap.Groups++
+                $acc.Groups++
                 $par = Get-Parent $g.DistinguishedName
                 $gBy[$par] = 1 + $gBy[$par]
             }
@@ -750,14 +836,12 @@ function Get-AdSnapshot
             }
             $gpos = @(Get-ADObject @srv @gpoParams)
             $domain.Gpo = $gpos.Count
-            $snap.GPO += $gpos.Count
-            $gpoBy[$adDomain.DNSRoot] = $gpos
 
             $ous =
             foreach ($o in Get-ADOrganizationalUnit @srv -Filter * -Properties gPLink, gPOptions)
             {
                 $ouDn = $o.DistinguishedName
-                & $addLinks $o.gPLink ('{0}/{1}' -f $adDomain.DNSRoot, (ConvertTo-OuPath $ouDn))
+                $acc.Links.Add(@($o.gPLink, ('{0}/{1}' -f $adDomain.DNSRoot, (ConvertTo-OuPath $ouDn))))
 
                 [pscustomobject] `
                 @{
@@ -788,7 +872,7 @@ function Get-AdSnapshot
                     GC     = $dc.IsGlobalCatalog
                     RODC   = $dc.IsReadOnly
                 }
-                $snap.DCs.Add($item)
+                $acc.DCs.Add($item)
             }
 
             foreach ($t in Get-ADTrust @srv -Filter *)
@@ -805,7 +889,7 @@ function Get-AdSnapshot
                     Selective  = [bool]$t.SelectiveAuthentication
                     Quarantine = [bool]$t.SIDFilteringQuarantined
                 }
-                $snap.Trusts.Add($item)
+                $acc.Trusts.Add($item)
             }
 
             $sidBase = "$($adDomain.DomainSID)"
@@ -834,7 +918,7 @@ function Get-AdSnapshot
                 }
                 catch { Write-Warning -Message "Группа $($priv[$sid]) в домене ${name}: участники не прочитаны" }
                 $item = [pscustomobject]@{ Group=$priv[$sid]; Domain=$adDomain.NetBIOSName; Count=$count; Members=$members }
-                $snap.Priv.Add($item)
+                $acc.Priv.Add($item)
             }
 
             # Контейнера System Management нет, если схема не расширена под SCCM: это не ошибка
@@ -856,16 +940,31 @@ function Get-AdSnapshot
                         Host    = @($mp.mSSMSMPName) -join ', '
                         Version = $mp.mSSMSVersion
                     }
-                    $snap.Sccm.Add($item)
+                    $acc.Sccm.Add($item)
                 }
             }
             catch { }
 
+            foreach ($key in @($acc.Users.Keys)) { $snap.Users[$key] += $acc.Users[$key] }
+            foreach ($key in @($acc.Comps.Keys)) { $snap.Comps[$key] += $acc.Comps[$key] }
+            foreach ($key in $acc.Lists.Keys) { $lists[$key].AddRange($acc.Lists[$key]) }
+            foreach ($os in $acc.OS.Keys)
+            {
+                $snap.OS[$os] = $acc.OS[$os] + $snap.OS[$os]
+                if (-not $snap.OsHosts.ContainsKey($os)) { $snap.OsHosts[$os] = [System.Collections.Generic.List[string]]::new() }
+                $snap.OsHosts[$os].AddRange($acc.OsHosts[$os])
+            }
+            foreach ($key in 'DCs', 'Trusts', 'Priv', 'Sccm') { $snap.$key.AddRange($acc.$key) }
+            foreach ($link in $acc.Links) { & $addLinks $link[0] $link[1] }
+            $snap.Groups += $acc.Groups
+            $snap.GPO += $gpos.Count
+            $gpoBy[$adDomain.DNSRoot] = $gpos
             $snap.Domains.Add($domain)
         }
         catch
         {
             Write-Warning -Message ('Домен {0}: {1}' -f $name, $_.Exception.Message)
+            $snap.Skipped.Add(('{0}: {1}' -f $name, $_.Exception.Message))
         }
     }
 
@@ -987,9 +1086,12 @@ function Get-AdSnapshot
         }
         $issuing = @(Get-ADObject @Params @issuingParams | ForEach-Object { Get-CaInfo $_ 'issuing' })
         $thumbs = @($issuing | ForEach-Object -MemberName Thumb)
+        $subjects = @($issuing | ForEach-Object -MemberName Subject)
+
+        # Корневой CA, который сам выдаёт сертификаты, есть в обоих контейнерах; на схеме он нужен один раз
         $roots = @(Get-ADObject @Params @rootParams |
             ForEach-Object { Get-CaInfo $_ 'root' } |
-            Where-Object { $thumbs -notcontains $_.Thumb })
+            Where-Object { $thumbs -notcontains $_.Thumb -and $subjects -notcontains $_.Subject })
         $snap.Ca = $issuing + $roots
         $snap.Templates = @(Get-ADObject @Params @tplParams).Count
     }
@@ -1031,13 +1133,22 @@ function Get-AdSnapshot
             foreach ($exSrv in Get-ADObject @exParams -Filter "objectClass -eq 'msExchExchangeServer'" -Properties $srvProps)
             {
                 $mask = [int]$exSrv.msExchCurrentServerRoles
-                $roles =
-                foreach ($bit in 2, 4, 16, 32, 64)
-                {
-                    if ($mask -band $bit) { $roleNames[$bit] }
-                }
                 $fqdn = @($exSrv.networkAddress) | Where-Object { $_ -like 'ncacn_ip_tcp:*' } | Select-Object -First 1
                 $serial = @($exSrv.serialNumber) | Select-Object -First 1
+
+                # С Exchange 2013 роли слиты: Mailbox несёт CAS и транспорт, отдельно бывают только Edge и CAS 2013
+                $roles =
+                if ($serial -match 'Version 1[5-9]\.')
+                {
+                    if ($mask -band 64) { 'EDGE' } elseif ($mask -band 2) { 'MBX' } elseif ($mask -band 4) { 'CAS' }
+                }
+                else
+                {
+                    foreach ($bit in 2, 4, 16, 32, 64)
+                    {
+                        if ($mask -band $bit) { $roleNames[$bit] }
+                    }
+                }
 
                 [pscustomobject] `
                 @{
@@ -1100,7 +1211,7 @@ function Get-AdSnapshot
         }
         catch
         {
-            # Ошибка чтения репликации — ещё не недоступность: RPC может быть закрыт или не хватает прав.
+            # Ошибка чтения репликации — ещё не недоступность: RPC может быть закрыт или не хватает прав
             # Недоступен тот DC, который не отвечает и по ADWS
             try
             {
@@ -1219,7 +1330,7 @@ function Get-TrustMarker
     }
 }
 
-# Функция рисует схему леса: дерево доменов и доверия с внешними лесами и доменами.
+# Функция рисует схему леса: дерево доменов и доверия с внешними лесами и доменами
 # Лесные доверия корня — рядом над корнем, остальные внешние доверия — листьями под своим доменом:
 # так линии идут вдоль дерева и не проходят сквозь блоки
 function New-ForestSvg
@@ -1693,8 +1804,8 @@ function New-SitesSvg
     New-SvgFrame ($xs.Minimum - $boxW / 2) ($ys.Minimum - $boxH / 2 - 30) ($xs.Maximum + $boxW / 2) ($ys.Maximum + $boxH / 2) ($body -join '') $keys
 }
 
-# Функция рисует схему репликации: рамки сайтов с DC, разложенные по дереву связей сайтов.
-# Центральный сайт сверху, под ним колонка на каждую ветку, внутри колонки — сайты ветки с отступом по глубине.
+# Функция рисует схему репликации: рамки сайтов с DC, разложенные по дереву связей сайтов
+# Центральный сайт сверху, под ним колонка на каждую ветку, внутри колонки — сайты ветки с отступом по глубине
 # Линия к сайту идёт по левому краю колонки, поэтому не проходит сквозь рамки. Соединения DC разных сайтов
 # сведены в одну линию между сайтами, подробности — во всплывающей подсказке
 function New-ReplSvg
@@ -2062,7 +2173,7 @@ function New-ExchangeSvg
     foreach ($s in $ex.Servers)
     {
         $parent = if ($s.Dag -and $ex.Dags -contains $s.Dag) { "dag:$($s.Dag)" } else { 'org' }
-        $old = $s.Version -notmatch '^Exchange SE'
+        $old = Test-OldExchange $s.Version
         $ver = if ($old) { '⚠ {0} без поддержки' -f ($s.Version -split ' · ')[0] } else { $s.Version }
         $cls = if ($old) { 'bad' } else { '' }
         $lines = $s.Name, (Get-Short $ver 32), (Get-Short $s.Site 30)
@@ -2133,7 +2244,7 @@ function New-OuRow
 
     $tags = [System.Collections.Generic.List[string]]::new()
     if ($Ou.Block) { $tags.Add('<span class="tag warn">блок. наследования</span>') }
-    if (-not ($sum.U + $sum.C + $sum.G)) { $tags.Add('<span class="tag">пусто</span>') }
+    if (-not ($sum.U + $sum.C + $sum.G)) { $tags.Add('<span class="tag" title="Нет пользователей, компьютеров и групп; контакты, принтеры и учётки служб не считаются">пусто</span>') }
     $gpo = if ($Ou.Gpo) { $Ou.Gpo } else { '' }
     $tip = Protect-Html ("{0}`nнапрямую: польз. {1}, ПК {2}, групп {3}" -f $Ou.Dn, $Ou.U, $Ou.C, $Ou.G)
 
@@ -2260,6 +2371,7 @@ function New-HeaderChips
     }
     $tombstone = 'Tombstone: 60 дн. (по умолчанию)'
     if ($Snap.Tombstone) { $tombstone = "Tombstone: $($Snap.Tombstone) дн." }
+    if ($Snap.Tombstone -eq -1) { $tombstone = 'Tombstone: не прочитан' }
     $chips.Add($tombstone)
 
     $html =
@@ -2271,10 +2383,10 @@ function New-HeaderChips
     $html -join ''
 }
 
-# Функция рисует плитки с главными числами; плитка ведёт к своему разделу
+# Функция рисует плитки с главными числами; плитка ведёт к своему разделу, если он есть в отчёте
 function New-KpiTiles
 {
-    param($Snap)
+    param($Snap, [string[]]$Present)
     $u = $Snap.Users
     $c = $Snap.Comps
     $ouAll = Get-Sum @($Snap.Domains | ForEach-Object { @($_.Ous | Where-Object { $_ }).Count })
@@ -2298,7 +2410,9 @@ function New-KpiTiles
     foreach ($tile in $tiles)
     {
         $cls = if ($tile[0] -eq 'DC с проблемами' -and $tile[1]) { ' warn' } else { '' }
-        '<a class="card kpi{0}" href="#{1}"><b>{2}</b><span>{3}</span></a>' -f $cls, $tile[2], (Format-Num $tile[1]), $tile[0]
+        $num = Format-Num $tile[1]
+        if ($Present -notcontains $tile[2]) { '<div class="card kpi{0}"><b>{1}</b><span>{2}</span></div>' -f $cls, $num, $tile[0] }
+        else { '<a class="card kpi{0}" href="#{1}"><b>{2}</b><span>{3}</span></a>' -f $cls, $tile[2], $num, $tile[0] }
     }
     $html -join ''
 }
@@ -2322,6 +2436,7 @@ function New-IssueCard
     $failed = @($Snap.Fail.Keys | Sort-Object | ForEach-Object { '{0} ({1})' -f $_, $Snap.Fail[$_] })
     $oldDcs = @($Snap.DCs | Where-Object { Test-OldOs $_.OS } | ForEach-Object { '{0}: {1}' -f $_.Name, $_.OS })
     $oldCa = @($Snap.Ca | Where-Object { $_.Days -lt $CaDays } | ForEach-Object { '{0} ({1})' -f $_.Name, $_.NotAfter })
+    & $check 'bad' 'Домены не прочитаны: в отчёте и итогах их нет' $Snap.Skipped
     & $check 'bad' 'Контроллеры недоступны' $Snap.Down
     & $check 'bad' 'Ошибки репликации' $failed
     & $check 'warn' 'Репликация не прочитана: DC отвечает, но RPC закрыт или не хватает прав' $Snap.NoRepl
@@ -2331,7 +2446,7 @@ function New-IssueCard
     if ($Snap.Exchange)
     {
         $oldEx = @($Snap.Exchange.Servers |
-            Where-Object { $_.Version -notmatch '^Exchange SE' } |
+            Where-Object { Test-OldExchange $_.Version } |
             ForEach-Object { '{0}: {1}' -f $_.Name, ($_.Version -split ' · ')[0] })
         & $check 'bad' 'Exchange без поддержки' $oldEx
     }
@@ -2395,7 +2510,7 @@ function New-IssueCard
             if ($o.Parent -eq $d.Dn -or $has.ContainsKey($o.Parent)) { '{0}/{1}' -f $d.Name, (ConvertTo-OuPath $o.Dn) }
         }
     }
-    & $check 'info' 'Пустые OU: нет пользователей, компьютеров и групп' $empty
+    & $check 'info' 'Пустые OU: нет пользователей, компьютеров и групп (контакты и учётки служб не считаются)' $empty
 
     $unlinked =
     foreach ($d in $Snap.Domains)
@@ -2628,18 +2743,26 @@ function New-PartitionCard
     param($Snap)
     if (-not @($Snap.Partitions).Count) { return '' }
 
+    # Если в отчёте не все домены, реплики считаются только на DC из отчёта, а зоны чужих доменов не показываются
+    $domainNames = @($Snap.Domains | ForEach-Object -MemberName Name)
+    $partial = $domainNames.Count -lt @($Snap.AllDomains).Count
+    $known = @($Snap.DCs | ForEach-Object -MemberName Name)
+
     $rows =
     foreach ($pt in ($Snap.Partitions | Sort-Object -Property Name))
     {
-        $want = $pt.Replicas
-        if ($pt.Name -match '^ForestDnsZones\.') { $want = $Snap.DCs | ForEach-Object -MemberName Name }
+        $have = @($pt.Replicas)
+        if ($partial) { $have = @($have | Where-Object { $known -contains $_ }) }
+        $want = $have
+        if ($pt.Name -match '^ForestDnsZones\.') { $want = $known }
         if ($pt.Name -match '^DomainDnsZones\.(.+)$')
         {
             $zoneDomain = $Matches[1]
+            if ($domainNames -notcontains $zoneDomain) { continue }
             $want = $Snap.DCs | Where-Object { $_.Domain -eq $zoneDomain } | ForEach-Object -MemberName Name
         }
         $want = @($want)
-        $have = @($pt.Replicas)
+        if (-not $want.Count -and -not $have.Count) { continue }
         $miss = @($want | Where-Object { $have -notcontains $_ })
         $w = [math]::Round(100 * @($have | Where-Object { $want -contains $_ }).Count / [math]::Max(1, $want.Count))
 
@@ -2649,6 +2772,7 @@ function New-PartitionCard
         $f = '<span title="{0}">{1}{2}</span><div class="t"><i style="width:{3}%"></i></div><span class="n">{4} / {5}</span>'
         $f -f (Protect-Html ($have -join ', ')), $name, $note, $w, $have.Count, $want.Count
     }
+    if (-not @($rows).Count) { return '' }
     $note = 'Реплик на DC: сколько есть из ожидаемых. DNS-разделы хранятся только на DC с ролью DNS, поэтому «нет на» обычно значит DC без DNS.'
     $f = '<div class="card partc"><div class="head"><b>Разделы приложений</b>{0}</div><div class="note">{1}</div><div class="bars" style="margin-top:12px">{2}</div></div>'
     $f -f (New-FoldButtons '.partc'), $note, ($rows -join '')
@@ -2665,8 +2789,8 @@ function New-OuCard
     $trees = ($domains | ForEach-Object { New-OuTree $_ }) -join ''
     $note = 'Числа по всему поддереву, наведите на OU для DN и прямых объектов. Метки: блокировка наследования GPO, пустые OU, учётки вне OU.'
     $head = '<div class="hd"><span>OU</span><span>Пользователи</span><span>ПК</span><span>GPO</span></div>'
-    $f = '<div class="card"><div class="head"><span class="note" style="margin:0">{0}</span>{1}</div><div class="ou">{2}{3}</div></div>'
-    $f -f $note, (New-FoldButtons '.ou:not(.gpo)'), $head, $trees
+    $f = '<div class="card"><div class="head"><span class="note" style="margin:0">{0}</span>{1}</div><div class="ou tree">{2}{3}</div></div>'
+    $f -f $note, (New-FoldButtons '.ou.tree'), $head, $trees
 }
 
 # Функция рисует групповые политики доменов: состояние, дату изменения и где привязаны
@@ -2791,7 +2915,7 @@ function New-PrivCard
         {
             $g = $groups | Where-Object { $_.Domain -eq $domainName } | Select-Object -First 1
             if (-not $g) { '<span></span>' }
-            elseif ($g.Count -lt 0) { '<span title="Нет прав на чтение">—</span>' }
+            elseif ($g.Count -lt 0) { '<span title="Участники не прочитаны">—</span>' }
             else { '<span>{0}</span>' -f $g.Count }
         }
         $members = @($groups | ForEach-Object { @($_.Members | Where-Object { $_ }) })
@@ -2801,7 +2925,13 @@ function New-PrivCard
     }
     $head = ($domains | ForEach-Object { '<span title="{0}">{0}</span>' -f (Protect-Html $_) }) -join ''
     $cols = 'repeat({0}, minmax(44px, 64px))' -f $domains.Count
-    $total = @($Snap.Priv | Where-Object { $_.Count -gt 0 } | ForEach-Object { @($_.Members | Where-Object { $_ }) } | Select-Object -Unique).Count
+
+    # Один человек может прийти в группы разными путями: хвост « · через …» при подсчёте отбрасывается
+    $total = @($Snap.Priv |
+        Where-Object { $_.Count -gt 0 } |
+        ForEach-Object { @($_.Members | Where-Object { $_ }) } |
+        ForEach-Object { $_ -replace ' · .*$' } |
+        Select-Object -Unique).Count
     $note = 'Групп: {0}, доменов: {1}, разных участников: {2}. Числа — с учётом вложенности. Нажмите на группу, чтобы увидеть состав.' -f @($rows).Count, $domains.Count, $total
     $f = '<div class="card privc"><div class="head"><b>Привилегированные группы</b>{0}</div><div class="note">{1}</div><div class="ou priv" style="--cols:{2}"><div class="hd"><span>Группа</span>{3}</div>{4}</div></div>'
     $f -f (New-FoldButtons '.privc'), $note, $cols, $head, ($rows -join '')
@@ -2819,7 +2949,7 @@ function New-ServiceCards
         $rows =
         foreach ($s in ($ex.Servers | Sort-Object -Property Name))
         {
-            $flag = if ($s.Version -notmatch '^Exchange SE') { '<span class="flag">⚠ без поддержки</span>' } else { '' }
+            $flag = if (Test-OldExchange $s.Version) { '<span class="flag">⚠ без поддержки</span>' } else { '' }
             $f = '<tr><td><b title="{0}">{1}</b></td><td>{2}{3}</td><td>{4}</td><td>{5}</td><td>{6}</td></tr>'
             $f -f (Protect-Html $s.Fqdn), (Protect-Html $s.Name), (Protect-Html $s.Version), $flag,
                 (Protect-Html $s.Roles), (Protect-Html $s.Site), (Protect-Html $s.Dag)
@@ -2892,11 +3022,6 @@ function New-SummaryHtml
     $forest   = Protect-Html $Snap.Forest
     $date     = Get-Date -Format 'dd.MM.yyyy HH:mm:ss'
     $chips    = New-HeaderChips $Snap
-    # Плитки идут одним рядом, а на среднем экране — двумя рядами поровну, без одиночного хвоста
-    $tiles    = [string](New-KpiTiles $Snap)
-    $count    = ([regex]::Matches($tiles, 'class="card kpi')).Count
-    $half     = [math]::Ceiling($count / 2)
-    $kpi      = '<div class="grid kpis" style="--n:{0};--h:{1}">{2}</div>' -f $count, $half, $tiles
     $issues   = [string](New-IssueCard $Snap $offNet)
     $diagrams = '<div class="dias">{0}</div>' -f (New-DiagramCards $Snap)
     $domains  = [string](New-DomainCard $Snap)
@@ -2911,6 +3036,18 @@ function New-SummaryHtml
     $sites = ''
     if ($nets -or $parts) { $sites = '{0}<div style="margin-top:12px">{1}</div>' -f $nets, $parts }
     $accounts = '{0}<div class="two" style="margin-top:12px">{1}{2}</div>' -f (New-AccountCards $Snap), (New-OsCard $Snap), (New-PrivCard $Snap)
+
+    # Плитки идут одним рядом, а на среднем экране — двумя рядами поровну, без одиночного хвоста
+    $present =
+    foreach ($pair in @('domains', $domains), @('trusts', $trusts), @('dcs', $dcs), @('sites', $sites),
+        @('ous', $ous), @('gpo', $gpo), @('accounts', $accounts))
+    {
+        if ($pair[1]) { $pair[0] }
+    }
+    $tiles = [string](New-KpiTiles $Snap $present)
+    $count = ([regex]::Matches($tiles, 'class="card kpi')).Count
+    $half  = [math]::Ceiling($count / 2)
+    $kpi   = '<div class="grid kpis" style="--n:{0};--h:{1}">{2}</div>' -f $count, $half, $tiles
 
     # Раздел: якорь, подпись на панели, заголовок, содержимое; пустые разделы пропускаются
     $sections =
@@ -2955,7 +3092,7 @@ function New-SummaryHtml
 <div class="sub">Снимок от $date · схемы открываются по клику</div>
 <div class="chips">$chips</div>
 $($body -join "`n")
-<footer>Исходные данные: <a href="data.json">data.json</a></footer>
+<footer>Исходные данные: <a href="data.json">data.json</a> в папке отчёта</footer>
 </main><div id="lb" hidden><div class="lbw"><button class="close" title="Закрыть (Esc)" aria-label="Закрыть">✕</button><div class="side"><button class="lgh" title="Свернуть или развернуть обозначения">Обозначения<span></span></button><div class="lgb"></div></div><div class="stage"></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид</p></div></div><script>$PageJs</script></body></html>
 "@
 }
@@ -3254,7 +3391,8 @@ function Get-ScanChoice
         & $add $local $name $Params.Server @($name) $note
     }
 
-    # Доверия смотрим во всех доменах леса: внешнее доверие может быть у любого из них
+    # Доверия смотрим во всех доменах леса: внешнее доверие может быть у любого из них. В $seen — уже
+    # показанные домены: один домен бывает целью внешнего доверия и одновременно доменом доверенного леса
     $seen = @{}
     foreach ($name in $domains)
     {
@@ -3279,6 +3417,8 @@ function Get-ScanChoice
                 $other = Get-ADForest -Server $target @Cred
                 foreach ($otherName in ($other.Domains | Sort-Object -Property @{ e={$_ -ne $other.RootDomain} }, @{ e={$_} }))
                 {
+                    if ($otherName -ne $target -and $seen.ContainsKey($otherName)) { continue }
+                    $seen[$otherName] = $true
                     $marks = @(if ($otherName -eq $other.RootDomain) { 'корень леса' }) + @(if ($note) { $note })
                     & $add "Доверенный лес $($other.Name)" $otherName $otherName @($otherName) ($marks -join ' · ')
                 }
@@ -3427,7 +3567,7 @@ function Show-ScanMenu
 
             # Перерисовка поверх прежнего меню: курсор поднимается на столько строк, сколько их было
             $up = if ($drawn) { '{0}[{1}F' -f $e, $drawn } else { '' }
-            Write-Host -Object ($up + ($lines -join "`n"))
+            Write-Host -Object ('{0}{1}' -f $up, ($lines -join "`n"))
             $drawn = $lines.Count
 
             $key = Read-MenuKey
@@ -3503,44 +3643,56 @@ function Select-ScanScope
 
 if (-not (Get-Module -ListAvailable -Name ActiveDirectory))
 {
-    $isClient = (Get-CimInstance -ClassName Win32_OperatingSystem).ProductType -eq 1
-    $cmd = 'Install-WindowsFeature RSAT-AD-PowerShell'
-    if ($isClient) { $cmd = 'Add-WindowsCapability -Online -Name ''Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0''' }
-    throw "Нет модуля ActiveDirectory (RSAT). Сам скрипт ничего не ставит; установка от администратора: $cmd"
+    $IsClient = (Get-CimInstance -ClassName Win32_OperatingSystem).ProductType -eq 1
+    $InstallCmd = 'Install-WindowsFeature RSAT-AD-PowerShell'
+    if ($IsClient) { $InstallCmd = 'Add-WindowsCapability -Online -Name ''Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0''' }
+    Write-Host -Object 'Нет модуля ActiveDirectory (RSAT). Сам скрипт ничего не ставит; установка от администратора:' -ForegroundColor Red
+    Write-Host -Object $InstallCmd -ForegroundColor Yellow
+
+    # При запуске двойным щелчком или «Выполнить с помощью PowerShell» окно закрылось бы раньше, чем сообщение прочитают
+    if ([Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost' -and -not [Console]::IsInputRedirected)
+    {
+        Write-Host -Object 'Нажмите любую клавишу, чтобы закрыть окно'
+        [void][Console]::ReadKey($true)
+    }
+    exit 1
 }
 Import-Module -Name ActiveDirectory
 
-$cred = @{}
-if ($Credential) { $cred.Credential = $Credential }
+$AdCred = @{}
+if ($Credential) { $AdCred.Credential = $Credential }
 if (-not $Target) { $Target = [string](Get-ADDomainController -Discover -Service PrimaryDC).HostName }
 Write-Host -Object "Контроллер: $Target" -ForegroundColor Cyan
 
-$scope = Select-ScanScope -Params (@{ Server=$Target } + $cred) -Cred $cred -Domain $Domain
-if (-not $scope)
+$Scope = Select-ScanScope -Params (@{ Server=$Target } + $AdCred) -Cred $AdCred -Domain $Domain
+if (-not $Scope)
 {
     Write-Host -Object 'Выход без сбора данных' -ForegroundColor Yellow
     return
 }
-Write-Host -Object "Собираю данные: $($scope.Title)" -ForegroundColor Cyan
-$snap = Get-AdSnapshot -Params (@{ Server=$scope.Server } + $cred) -Cred $cred -Only $scope.Domains
+Write-Host -Object "Собираю данные: $($Scope.Title)" -ForegroundColor Cyan
+$Snap = Get-AdSnapshot -Params (@{ Server=$Scope.Server } + $AdCred) -Cred $AdCred -Only $Scope.Domains
 
 # В имени папки — лес или выбранный домен, чтобы отчёты разных доменов не путались
-$label = $snap.Forest
-if (@($scope.Domains).Count) { $label = $scope.Domains[0] }
-$runName  = '{0}_{1}' -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'), $label
-$runDir   = Join-Path -Path $OutDir -ChildPath $runName
-$jsonPath = Join-Path -Path $runDir -ChildPath 'data.json'
-$htmlPath = Join-Path -Path $runDir -ChildPath 'index.html'
-New-Item -ItemType Directory -Path $runDir -Force | Out-Null
-$snap | ConvertTo-Json -Depth 6 | Set-Content -Path $jsonPath -Encoding UTF8
-New-SummaryHtml $snap | Set-Content -Path $htmlPath -Encoding UTF8
+$Label = $Snap.Forest
+if (@($Scope.Domains).Count) { $Label = $Scope.Domains[0] }
+$RunName  = '{0}_{1}' -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'), $Label
 
-Write-Host -Object "Готово: $htmlPath" -ForegroundColor Green
+# Полный путь нужен методам .NET: относительный -OutDir они считали бы от другой папки
+$RunDir   = (New-Item -ItemType Directory -Path (Join-Path -Path $OutDir -ChildPath $RunName) -Force).FullName
+$JsonPath = Join-Path -Path $RunDir -ChildPath 'data.json'
+$HtmlPath = Join-Path -Path $RunDir -ChildPath 'index.html'
+
+# Set-Content -Encoding UTF8 в PowerShell 5.1 пишет BOM, а строгие разборщики JSON на нём спотыкаются
+[System.IO.File]::WriteAllText($JsonPath, ($Snap | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+New-SummaryHtml $Snap | Set-Content -Path $HtmlPath -Encoding UTF8
+
+Write-Host -Object "Готово: $HtmlPath" -ForegroundColor Green
 
 # На сервере без браузера или в планировщике открыть отчёт нечем: это не ошибка, отчёт уже сохранён
 if ([Environment]::UserInteractive)
 {
-    try { Invoke-Item -Path $htmlPath }
+    try { Invoke-Item -Path $HtmlPath }
     catch { Write-Warning -Message "Отчёт не открылся: $($_.Exception.Message)" }
 }
 
