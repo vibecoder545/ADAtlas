@@ -184,9 +184,20 @@ function Get-StubOsVersion
 # Функция регистрирует объект для обхода групп: класс, имя вида ДОМЕН\логин и участники
 function Add-StubObject
 {
-    param([string]$Dn, [string]$Class, [string]$Principal, [string[]]$Member, [string]$Sid, [int]$Primary, [switch]$Disabled)
+    param(
+        [string]$Dn, [string]$Class, [string]$Principal, [string[]]$Member,
+        [string]$Sid, [int]$Primary, [switch]$Disabled
+    )
     $uac = if ($Disabled) { 514 } else { 512 }
-    $StubModel.Objects[$Dn] = @{ objectClass=$Class; Principal=$Principal; member=@($Member | Where-Object { $_ }); Sid=$Sid; Primary=$Primary; Uac=$uac }
+    $StubModel.Objects[$Dn] =
+    @{
+        objectClass = $Class
+        Principal   = $Principal
+        member      = @($Member | Where-Object { $_ })
+        Sid         = $Sid
+        Primary     = $Primary
+        Uac         = $uac
+    }
 }
 
 # Функция добавляет ссылку GPO на контейнер: opt 1 — ссылка отключена, 2 — принудительная
@@ -1226,14 +1237,17 @@ function Get-ADObject
         foreach ($dn in @($m.Objects.Keys))
         {
             $o = $m.Objects[$dn]
-            if ($o.Primary -eq $rid -and (Get-StubDomainOf $dn) -eq $Server) { New-Stub @{ DistinguishedName=$dn; 'msDS-PrincipalName'=$o.Principal; userAccountControl=$o.Uac } }
+            if ($o.Primary -ne $rid -or (Get-StubDomainOf $dn) -ne $Server) { continue }
+            New-Stub @{ DistinguishedName=$dn; 'msDS-PrincipalName'=$o.Principal; userAccountControl=$o.Uac }
         }
         return
     }
     if ($m.Objects.ContainsKey($Identity))
     {
         $o = $m.Objects[$Identity]
-        return New-Stub @{ objectClass=$o.objectClass; 'msDS-PrincipalName'=$o.Principal; member=$o.member; objectSid=$o.Sid; userAccountControl=$o.Uac }
+        $props = @{ objectClass=$o.objectClass; 'msDS-PrincipalName'=$o.Principal; member=$o.member; objectSid=$o.Sid }
+        $props.userAccountControl = $o.Uac
+        return New-Stub $props
     }
     foreach ($d in $m.Domains.Values)
     {

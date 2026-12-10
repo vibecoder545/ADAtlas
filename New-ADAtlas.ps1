@@ -1247,50 +1247,78 @@ function Get-AdSnapshot
 
 #region Схемы
 
-# Функция рисует узел схемы: прямоугольник с заголовком в Heads строк и строками под ним
+# Функция рисует узел схемы: прямоугольник с заголовком в Heads строк и строками под ним. Пустые строки в конце
+# не рисуются, а текст встаёт по центру блока: так блоки одной высоты не выглядят полупустыми
 function New-SvgBox
 {
-    param([double]$X, [double]$Y, [int]$Width, [int]$Height, [string[]]$Lines, [string]$Class, [string]$Tip, [int]$Heads = 1)
-    $left = [int]($X - $Width / 2)
-    $top  = [int]($Y - $Height / 2)
-    $cx   = [int]$X
-    if (-not $Tip) { $Tip = $Lines -join "`n" }
+    param(
+        [double]$X, [double]$Y, [int]$Width, [int]$Height,
+        [string[]]$Lines, [string]$Class, [string]$Tip, [int]$Heads = 1
+    )
+    $left  = [int]($X - $Width / 2)
+    $top   = [int]($Y - $Height / 2)
+    $cx    = [int]$X
+    $count = $Lines.Count
+    while ($count -gt 1 -and -not $Lines[$count - 1])
+    {
+        $count--
+    }
+    $shift = [int](17 * ($Lines.Count - $count) / 2)
+    if (-not $Tip) { $Tip = $Lines[0..($count - 1)] -join "`n" }
 
     $texts =
-    for ($i = 0; $i -lt $Lines.Count; $i++)
+    for ($i = 0; $i -lt $count; $i++)
     {
         $cls = if ($i -ge $Heads) { 's' } else { 'h' }
-        '<text x="{0}" y="{1}" class="{2}">{3}</text>' -f $cx, ($top + 22 + 17 * $i), $cls, (Protect-Html $Lines[$i])
+        $y = $top + 22 + $shift + 17 * $i
+        '<text x="{0}" y="{1}" class="{2}">{3}</text>' -f $cx, $y, $cls, (Protect-Html $Lines[$i])
     }
     $f = '<g class="node {0}"><title>{1}</title><rect x="{2}" y="{3}" width="{4}" height="{5}" rx="10"/>{6}</g>'
     $f -f $Class, (Protect-Html $Tip), $left, $top, $Width, $Height, ($texts -join '')
 }
 
-# Функция делит длинную подпись на строки по словам; не поместившийся хвост обрезается многоточием
+# Функция оценивает ширину подписи в средних буквах: заглавные и цифры шире строчных примерно на четверть
+function Get-TextUnits
+{
+    param([string]$Text)
+    $Text.Length + 0.25 * [regex]::Matches($Text, '[A-ZА-ЯЁ0-9]').Count
+}
+
+# Функция обрезает подпись до ширины Max многоточием
+function Get-ShortUnits
+{
+    param([string]$Text, [int]$Max)
+    if ((Get-TextUnits $Text) -le $Max) { return $Text }
+    $cut = $Text
+    while ($cut.Length -gt 1 -and (Get-TextUnits ('{0}…' -f $cut)) -gt $Max)
+    {
+        $cut = $cut.Substring(0, $cut.Length - 1)
+    }
+    '{0}…' -f $cut.TrimEnd()
+}
+
+# Функция делит длинную подпись на строки шириной до Max: по пробелам и после дефисов, как в CORP-ROOT-CA.
+# Не поместившийся хвост обрезается многоточием
 function Split-SvgText
 {
     param([string]$Text, [int]$Max, [int]$Count = 2)
     $lines = [System.Collections.Generic.List[string]]::new()
     $cur = ''
-    foreach ($word in ($Text -split ' '))
+    foreach ($word in ([regex]::Split($Text.Trim(), '(?<=-)|\s+') | Where-Object { $_ }))
     {
-        if ($cur -and ($cur.Length + 1 + $word.Length) -gt $Max)
+        $sep = if (-not $cur -or $cur.EndsWith('-')) { '' } else { ' ' }
+        $next = '{0}{1}{2}' -f $cur, $sep, $word
+        if ($cur -and $lines.Count -lt $Count - 1 -and (Get-TextUnits $next) -gt $Max)
         {
             $lines.Add($cur)
             $cur = $word
         }
-        else { $cur = ('{0} {1}' -f $cur, $word).Trim() }
+        else { $cur = $next }
     }
     $lines.Add($cur)
-    if ($lines.Count -gt $Count)
-    {
-        $tail = $lines.GetRange($Count - 1, $lines.Count - $Count + 1) -join ' '
-        $lines = $lines.GetRange(0, $Count - 1)
-        $lines.Add($tail)
-    }
     foreach ($line in $lines)
     {
-        Get-Short $line $Max
+        Get-ShortUnits $line $Max
     }
 }
 
@@ -2201,7 +2229,15 @@ function New-CaSvg
         $lines += @('') * ($rows - $lines.Count)
         $cls = if ($ca.Days -lt $CaDays) { 'bad' } elseif ($self) { 'root' } else { '' }
         $parent = if ($self) { $null } else { $ca.Issuer }
-        [pscustomobject]@{ Id=$ca.Subject; Parent=$parent; Lines=$lines; Cls=$cls; Tip=($tip -join "`n"); Heads=$name.Count }
+        [pscustomobject] `
+        @{
+            Id     = $ca.Subject
+            Parent = $parent
+            Lines  = $lines
+            Cls    = $cls
+            Tip    = $tip -join "`n"
+            Heads  = $name.Count
+        }
     }
 
     # Издатели, которых нет в AD: внешний или удалённый корневой CA
@@ -2242,7 +2278,10 @@ function New-ExchangeSvg
         $cls = if ($old) { 'bad' } else { '' }
         $where = @($s.Roles, $s.Site | Where-Object { $_ }) -join ' · '
         $lines = $s.Name, (Get-Short $ver 32), (Get-Short $where 32)
-        $tip = "{0}`n{1}`nРоли: {2}`nСайт: {3}" -f $s.Fqdn, $s.Version, $s.Roles, $s.Site
+        $tip = @($s.Fqdn, $s.Version)
+        if ($s.Roles) { $tip += "Роли: $($s.Roles)" }
+        if ($s.Site) { $tip += "Сайт: $($s.Site)" }
+        $tip = @($tip | Where-Object { $_ }) -join "`n"
         [pscustomobject]@{ Id="srv:$($s.Name)"; Parent=$parent; Lines=$lines; Cls=$cls; Tip=$tip }
     }
     $legend = @('box', 'root', 'организация'), @('box', '', 'DAG или сервер'), @('box', 'bad', 'версия без поддержки')
@@ -3005,16 +3044,22 @@ function New-PrivCard
             else
             {
                 $off = @($g.Members | Where-Object { $_ -match $offMark }).Count
-                if ($off) { '<span title="И отключённых: {0}">{1}</span>' -f $off, ($g.Count - $off) }
+                if ($off) { '<span title="Не считая отключённых: {0}">{1}</span>' -f $off, ($g.Count - $off) }
                 else { '<span>{0}</span>' -f $g.Count }
             }
         }
 
         # Отключённые учётки не считаются и идут в конце списка бледными
-        $members = @($groups | ForEach-Object { @($_.Members | Where-Object { $_ }) } | Sort-Object -Property { $_ -match $offMark }, { $_ })
+        $members = @($groups |
+            ForEach-Object { @($_.Members | Where-Object { $_ }) } |
+            Sort-Object -Property { $_ -match $offMark }, { $_ })
         $summary = '<span class="nm" title="{0}">{0}</span>{1}' -f $groupName, ($cells -join '')
-        if (@($members).Count) { '<details><summary>{0}</summary><div class="chips">{1}</div></details>' -f $summary, (New-Chips $members $offMark) }
-        else { '<div class="row">{0}</div>' -f $summary }
+        if (-not $members.Count)
+        {
+            '<div class="row">{0}</div>' -f $summary
+            continue
+        }
+        '<details><summary>{0}</summary><div class="chips">{1}</div></details>' -f $summary, (New-Chips $members $offMark)
     }
     $head = ($domains | ForEach-Object { '<span title="{0}">{0}</span>' -f (Protect-Html $_) }) -join ''
     $cols = 'repeat({0}, minmax(44px, 64px))' -f $domains.Count
@@ -3359,6 +3404,7 @@ document.querySelectorAll('.dia > div').forEach(function (d) {
     box.appendChild(d.firstElementChild.cloneNode(true));
     if (lg) side.querySelector('.lgb').appendChild(lg.cloneNode(true));
     side.hidden = !lg;
+    fold(side.classList.contains('min'));
     vb0 = box.firstElementChild.getAttribute('viewBox').split(' ').map(Number);
     vb = vb0.slice();
     lb.hidden = false;
@@ -3385,7 +3431,7 @@ window.addEventListener('mousemove', function (e) {
 window.addEventListener('mouseup', function () { setTimeout(function () { drag = null; }, 0); });
 box.onclick = function (e) { e.stopPropagation(); if (drag && drag.moved) return; vb = vb0.slice(); apply(); };
 col.onclick = function (e) { e.stopPropagation(); };
-function fold(min) { side.classList.toggle('min', min); col.classList.toggle('min', min); }
+function fold(min) { side.classList.toggle('min', min); col.classList.toggle('min', min && !side.hidden); }
 try { fold(localStorage.getItem('adatlas-legend') === 'min'); } catch (e) {}
 side.querySelector('.lgh').onclick = function () {
   var min = !side.classList.contains('min');
@@ -3665,7 +3711,8 @@ function Get-PickScope
 function Select-ScanScope
 {
     param([hashtable]$Params, [hashtable]$Cred, [string]$Domain)
-    $all = [pscustomobject]@{ Title='все домены леса'; Server=$Params.Server; Domains=@() }
+    $forestName = (Get-ADForest @Params).Name
+    $all = Get-PickScope ([pscustomobject]@{ Server=$Params.Server; Domains=@(); Forest=$forestName })
     if ($Domain -eq '*') { return $all }
 
     $choices = @(Get-ScanChoice -Params $Params -Cred $Cred)

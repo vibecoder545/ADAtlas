@@ -358,6 +358,15 @@ Invoke-Check 'Холдинг: отчёт' `
     $caSvg = [string](New-CaSvg $Big)
     Assert-True ($caSvg -match 'class="h">Holding Enterprise Issuing</text><text[^>]*class="h">Certification Authority 2</text>') 'Длинное имя CA не перенесено'
     Assert-True ($caSvg -match 'Шаблоны: ') 'В подсказке CA нет списка шаблонов'
+
+    # Заглавные буквы шире строчных, а имя через дефисы переносится после дефиса
+    foreach ($name in 'CONTOSO ENTERPRISE ISSUING CA1', 'CORP-ENTERPRISE-ISSUING-CERTIFICATION-AUTHORITY')
+    {
+        $parts = @(Split-SvgText $name 30)
+        $wide = @($parts | Where-Object { (Get-TextUnits $_) -gt 30 })
+        Assert-True ($parts.Count -eq 2 -and -not $wide.Count) "Имя CA не уложено в две строки: $($parts -join ' | ')"
+    }
+    Assert-True ((@(Split-SvgText 'CORP-ROOT-CA-SERVER-01-PRIMARY' 30))[0] -like '*-') 'Перенос не после дефиса'
     Assert-True ($html -notmatch '<b>Центры сертификации</b>|Exchange · Holding</b>') 'Таблицы CA и Exchange дублируют схемы'
 
     # Длинное имя сайта, оставшееся с установки леса, помещается в блок целиком
