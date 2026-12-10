@@ -41,13 +41,13 @@
   └─────────────────────────────────────────────┘
 
   Лес corp.local
-   ► Все домены леса (3)
-     corp.local   корень леса
-     eu.corp.local
-     us.corp.local
+    ► Все домены леса (3)
+      corp.local            корень леса
+      eu.corp.local
+      us.corp.local
   Доверенный лес partner.com
-     partner.com
-     kz.partner.com   одностороннее, нужен -Credential из того леса
+      partner.com           корень леса
+      kz.partner.com        одностороннее, нужен -Credential из того леса
 
   ↑↓ выбор   Enter сканировать   Esc выход
 ```

@@ -3283,7 +3283,8 @@ function Get-ScanChoice
                 $other = Get-ADForest -Server $target @Cred
                 foreach ($otherName in ($other.Domains | Sort-Object -Property @{ e={$_ -ne $other.RootDomain} }, @{ e={$_} }))
                 {
-                    & $add "Доверенный лес $($other.Name)" $otherName $otherName @($otherName) $note
+                    $marks = @(if ($otherName -eq $other.RootDomain) { 'корень леса' }) + @(if ($note) { $note })
+                    & $add "Доверенный лес $($other.Name)" $otherName $otherName @($otherName) ($marks -join ' · ')
                 }
             }
             catch
@@ -3370,6 +3371,10 @@ function Show-ScanMenu
     }
     $view = [math]::Max(4, [math]::Min($rows.Count, $height - 10))
 
+    # Колонки: полоса выбора одной ширины у всех пунктов, пояснения начинаются с одного места
+    $titleW = ($Choices | ForEach-Object { "$($_.Title)".Length } | Measure-Object -Maximum).Maximum
+    $titleW = [math]::Min($titleW, [math]::Max(10, $width - 30))
+
     # Цвета SGR: 96 — голубой, 97 — белый, 37 — серый, 90 — тёмно-серый, 30;106 — чёрный на голубом
     $title = 'Отчёт Active Directory · что сканировать?'
     $line = '─' * ($title.Length + 4)
@@ -3410,9 +3415,10 @@ function Show-ScanMenu
                     continue
                 }
                 $c = $Choices[$num]
+                $name = (Get-Short $c.Title $titleW).PadRight($titleW)
                 $note = if ($c.Note) { "  $($c.Note)" } else { '' }
-                if ($num -eq $sel) { $parts = @(" ► $($c.Title) ", '30;106'), @($note, '37') }
-                else { $parts = @("   $($c.Title) ", '37'), @($note, '90') }
+                if ($num -eq $sel) { $parts = @("  ► $name ", '30;106'), @($note, '37') }
+                else { $parts = @("    $name ", '37'), @($note, '90') }
                 $lines.Add((Format-MenuLine 2 $parts $width))
             }
             $rest = $rows.Count - $first - $view
