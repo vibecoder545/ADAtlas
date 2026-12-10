@@ -37,9 +37,10 @@ Set-StrictMode -Version Latest
 
 $ErrorActionPreference = 'Stop'
 
-# Пороги в днях: учётка без входа считается неактивной, сертификат CA — истекающим
-$StaleDays = 90
-$CaDays    = 180
+# Пороги в днях: учётка без входа считается неактивной, сертификат CA — истекающим, пароль krbtgt — старым
+$StaleDays  = 90
+$CaDays     = 180
+$KrbtgtDays = 180
 
 # Сколько значений показывать в раскрывающемся списке; полный список остаётся в data.json
 $ListLimit = 1000
@@ -888,6 +889,7 @@ function Get-AdSnapshot
                     Intra      = [bool]$t.IntraForest
                     Selective  = [bool]$t.SelectiveAuthentication
                     Quarantine = [bool]$t.SIDFilteringQuarantined
+                    SidHistory = [bool]([int]$t.TrustAttributes -band 0x40)
                 }
                 $acc.Trusts.Add($item)
             }
@@ -1731,8 +1733,10 @@ function New-SitesSvg
     {
         $pos[$alone[$i]] = @([int](($i % $perRow) * ($boxW + 20)), [int]($bottom + [math]::Floor($i / $perRow) * ($boxH + 20)))
     }
+    # Единственный сайт леса связи и не нужны: он и есть центральный, подпись «без связей» его только путает
+    $single = @($sites).Count -eq 1
     $aloneLabel = ''
-    if ($alone.Count)
+    if ($alone.Count -and -not $single)
     {
         $aloneLabel = '<text class="lbl" x="{0}" y="{1}">Сайты без связей</text>' -f [int](-$boxW / 2), [int]($bottom - $boxH / 2 - 12)
     }
@@ -1786,7 +1790,8 @@ function New-SitesSvg
         $nets = @($s.Subnets)
         $info = if ($n) { "DC $n" } else { 'нет DC' }
         $info += if ($nets.Count) { " · подсетей $($nets.Count)" } else { ' · ⚠ нет подсетей' }
-        $cls = if (-not $nets.Count) { 'warn' } elseif (-not $n) { 'empty' } elseif ($roots -contains $s.Name) { 'root' } else { '' }
+        $central = $single -or $roots -contains $s.Name
+        $cls = if (-not $nets.Count) { 'warn' } elseif (-not $n) { 'empty' } elseif ($central) { 'root' } else { '' }
         $dcList = if ($n) { $s.DCs -join ', ' } else { 'нет' }
         $netList = if ($nets.Count) { $nets -join ', ' } else { 'нет' }
         $tip = "{0}`nDC: {1}`nПодсети: {2}" -f $s.Name, $dcList, $netList
@@ -2454,6 +2459,11 @@ function New-IssueCard
     $noBin = @(if ($Snap.RecycleBin -eq $false) { $Snap.Forest })
     & $check 'warn' 'Корзина AD выключена' $noBin
 
+    $oldKrb = @($Snap.Domains | Where-Object { $_.Krbtgt -gt $KrbtgtDays } | ForEach-Object { '{0} ({1} дн.)' -f $_.Name, $_.Krbtgt })
+    & $check 'warn' "Пароль krbtgt не меняли дольше $KrbtgtDays дней" $oldKrb
+    $weakSid = @(Get-ExternalTrust $Snap | Where-Object { $_.Forest -and $_.SidHistory } | ForEach-Object { '{0} → {1}' -f $_.From, $_.To })
+    & $check 'warn' 'Лесные доверия с разрешённой SID History: SID-фильтрация ослаблена' $weakSid
+
     $osOld =
     foreach ($os in ($Snap.OsHosts.Keys | Where-Object { Test-OldOs $_ } | Sort-Object))
     {
@@ -2617,6 +2627,7 @@ function New-DomainCard
         if ($d.Lockout) { $lock = "после $($d.Lockout)" }
         $krb = '—'
         if ($null -ne $d.Krbtgt) { $krb = "$($d.Krbtgt) дн." }
+        if ($d.Krbtgt -gt $KrbtgtDays) { $krb = '<span class="tag warn">{0} дн.</span>' -f $d.Krbtgt }
         $maq = '—'
         if ($null -ne $d.Maq) { $maq = $d.Maq }
 
@@ -2647,10 +2658,13 @@ function New-TrustCard
         $kind = if ($t.Forest) { 'Лес' } elseif ($t.Type -eq 'MIT') { 'Kerberos realm' } else { 'Внешнее' }
         $auth = if ($t.Selective) { 'выборочная' } else { 'общая' }
 
-        # SID-фильтрация имеет смысл только для внешних доверий
+        # У внешнего доверия фильтрацию включает карантин (бит 0x4), у лесного она включена всегда, а бит 0x40
+        # (netdom /enablesidhistory) пропускает SID History из того леса. У Kerberos realm SID нет
         $sid = 'выключена'
         if ($t.Quarantine) { $sid = 'включена' }
-        if ($t.Forest -or $t.Type -eq 'MIT') { $sid = '' }
+        if ($t.Forest) { $sid = 'включена' }
+        if ($t.Forest -and $t.SidHistory) { $sid = '<span class="tag warn">ослаблена: SID History разрешена</span>' }
+        if ($t.Type -eq 'MIT') { $sid = '' }
         $way = if ($dir.ContainsKey($t.Direction)) { $dir[$t.Direction] } else { $t.Direction }
 
         $f = '<tr><td>{0}</td><td><b>{1}</b></td><td>{2}</td><td>{3}</td><td>{4}</td><td>{5}</td></tr>'

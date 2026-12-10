@@ -96,7 +96,7 @@ $StubProfiles =
         ExtTrusts   =
         @(
             @('holding.local', 'partner.com', 'BiDirectional', $true, $false, $false),
-            @('holding.local', 'audit.example', 'Inbound', $true, $true, $false),
+            @('holding.local', 'audit.example', 'Inbound', $true, $true, $false, $true),
             @('eu.holding.local', 'legacy-eu.local', 'Outbound', $false, $false, $true),
             @('shop.retail.local', 'pos-vendor.local', 'BiDirectional', $false, $true, $false)
         )
@@ -818,7 +818,8 @@ function Set-StubForest
     }
     foreach ($t in @($spec['ExtTrusts'] | Where-Object { $_ }))
     {
-        $m.Domains[$t[0]].Trusts.Add(@{ Target=$t[1]; Direction=$t[2]; Type='Uplevel'; Forest=$t[3]; Intra=$false; Selective=$t[4]; Quarantine=$t[5] })
+        $sidHistory = $t.Count -gt 6 -and $t[6]
+        $m.Domains[$t[0]].Trusts.Add(@{ Target=$t[1]; Direction=$t[2]; Type='Uplevel'; Forest=$t[3]; Intra=$false; Selective=$t[4]; Quarantine=$t[5]; SidHistory=$sidHistory })
     }
 
     Add-StubConnections
@@ -912,6 +913,12 @@ function Get-ADTrust
     if ($StubModel.NoTrusts -contains $d.Name) { throw "Домен $($d.Name): отказано в доступе" }
     foreach ($t in $d.Trusts)
     {
+        # Биты trustAttributes: 0x4 — карантин, 0x8 — лесное, 0x20 — внутри леса, 0x40 — SID History разрешена
+        $attrs = 0
+        if ($t.Quarantine) { $attrs += 0x4 }
+        if ($t.Forest) { $attrs += 0x8 }
+        if ($t.Intra) { $attrs += 0x20 }
+        if ($t['SidHistory']) { $attrs += 0x40 }
         $trust =
         @{
             Target                  = $t.Target
@@ -921,6 +928,7 @@ function Get-ADTrust
             IntraForest             = $t.Intra
             SelectiveAuthentication = $t.Selective
             SIDFilteringQuarantined = $t.Quarantine
+            TrustAttributes         = $attrs
         }
         New-Stub $trust
     }

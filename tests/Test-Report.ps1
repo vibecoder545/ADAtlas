@@ -120,6 +120,17 @@ Invoke-Check 'Малая компания: сбор и отчёт' `
 
     $html = New-SummaryHtml $snap
     Assert-True ($html -match '<nav class="top">') 'Нет панели переходов'
+
+    # Сайтов два и они связаны: подписи «Сайты без связей» нет
+    Assert-True ($html -notmatch 'Сайты без связей</text>') 'Связанные сайты подписаны как сайты без связей'
+
+    # Единственный сайт леса — центральный и без подписи «Сайты без связей»
+    $one = $snap.PSObject.Copy()
+    $one.Sites = @($snap.Sites | Select-Object -First 1)
+    $one.Links = @()
+    $svg = [string](New-SitesSvg $one)
+    Assert-True ($svg -notmatch 'Сайты без связей</text>') 'Единственный сайт подписан как сайт без связей'
+    Assert-True ($svg -match 'class="node root"') 'Единственный сайт не показан центральным'
     Assert-True ($html -notmatch '<details[^>]*open') 'В отчёте малой компании есть блоки, раскрытые по умолчанию'
     $html | Set-Content -Path (Join-Path -Path $OutPath -ChildPath 'small.html') -Encoding UTF8
 }
@@ -289,6 +300,12 @@ Invoke-Check 'Холдинг: отчёт' `
     Assert-True ($html -match 'id="gpo"') 'Нет раздела GPO'
     Assert-True ($html -match 'Контроллеры недоступны') 'Нет замечания о недоступном DC'
     Assert-True ($html -match 'Репликация не прочитана') 'Нет замечания о DC без прав на чтение репликации'
+
+    # Пароль krbtgt в модели не меняли 200 дней; у лесного доверия с audit.example разрешена SID History
+    Assert-True ($html -match 'Пароль krbtgt не меняли дольше') 'Нет замечания о старом пароле krbtgt'
+    Assert-True ($html -match 'Лесные доверия с разрешённой SID History') 'Нет замечания об ослабленной SID-фильтрации'
+    $partnerRow = [regex]::Match($html, '<tr><td>holding\.local</td><td><b>partner\.com</b>.*?</tr>').Value
+    Assert-True ($partnerRow -match '<td>включена</td></tr>$') "У лесного доверия с partner.com SID-фильтрация не «включена»: $partnerRow"
     Assert-True (([regex]::Matches($html, 'class="h">DC01</text>')).Count -eq 2) 'На схеме репликации должно быть два разных DC01'
 
     # Схемы: у каждой своя легенда, увеличенный вид с кнопкой закрытия и подсказкой
