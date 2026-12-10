@@ -198,11 +198,11 @@ Invoke-Check 'Холдинг: отчёт' `
     $tallRule = $html.IndexOf('.card.tall { max-height: 520px; overflow: auto; padding-top: 0; }')
     Assert-True ($tallRule -gt $cardRule) 'Отступ над заголовком прокручиваемой таблицы перекрыт стилем карточек'
 
-    # У карточек со сворачиваемыми списками есть кнопки «развернуть всё · свернуть»
-    foreach ($cls in 'usrc', 'cmpc', 'osc', 'privc')
-    {
-        Assert-True ($html -match ('data-for="\.{0}"' -f $cls)) "Нет кнопок разворота у карточки .$cls"
-    }
+    # У каждой карточки с раскрывающимися строками есть кнопки «развернуть всё · свернуть»
+    $cards = @([regex]::Split($html, '(?=<div class="card|<figure class="dia card)') | Where-Object { $_ -match '^<(div|figure) class="(dia )?card' })
+    $noButtons = @($cards | Where-Object { $_ -match '<details' -and $_ -notmatch 'data-all=' } | ForEach-Object { $_.Substring(0, [math]::Min(80, $_.Length)) })
+    Assert-True (-not $noButtons.Count) "Карточки без кнопок разворота: $($noButtons -join ' | ')"
+
 
     # Плитки «Коротко»: в разметке их число, чтобы раскладка делила их на ровные ряды
     $tileCount = ([regex]::Matches($html, 'class="card kpi')).Count

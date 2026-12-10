@@ -44,6 +44,9 @@ $CaDays    = 180
 # Сколько значений показывать в раскрывающемся списке; полный список остаётся в data.json
 $ListLimit = 1000
 
+# Счётчик карточек-таблиц: у каждой со сворачиваемыми строками свой класс для кнопок «развернуть всё»
+$CardSeq = 0
+
 # Привилегированные группы в порядке показа
 $PrivOrder =
     'Enterprise Admins', 'Schema Admins', 'Domain Admins', 'Administrators',
@@ -2190,13 +2193,22 @@ function New-OuTree
     $f -f $openAttr, $summary, ($rows -join '')
 }
 
-# Функция рисует карточку с таблицей
+# Функция рисует карточку с таблицей; если в строках есть раскрывающиеся списки — с кнопками «развернуть всё · свернуть»
 function New-TableCard
 {
     param([string]$Title, [string]$Note, [string[]]$Head, [object[]]$Rows)
     $th = ($Head | ForEach-Object { "<th>$_</th>" }) -join ''
-    $f = '<div class="card scroll wide"><b>{0}</b><div class="note">{1}</div><table style="margin-top:8px"><tr>{2}</tr>{3}</table></div>'
-    $f -f $Title, $Note, $th, ($Rows -join '')
+    $body = $Rows -join ''
+    $cls = ''
+    $buttons = ''
+    if ($body -match '<details')
+    {
+        $script:CardSeq++
+        $cls = " tc$script:CardSeq"
+        $buttons = New-FoldButtons ".tc$script:CardSeq"
+    }
+    $f = '<div class="card scroll wide{0}"><div class="head"><b>{1}</b>{2}</div><div class="note">{3}</div><table style="margin-top:8px"><tr>{4}</tr>{5}</table></div>'
+    $f -f $cls, $Title, $buttons, $Note, $th, $body
 }
 
 # Функция рисует карточку с полосой долей и легендой
@@ -2639,8 +2651,8 @@ function New-PartitionCard
         $f -f (Protect-Html ($have -join ', ')), $name, $note, $w, $have.Count, $want.Count
     }
     $note = 'Реплик на DC: сколько есть из ожидаемых. DNS-разделы хранятся только на DC с ролью DNS, поэтому «нет на» обычно значит DC без DNS.'
-    $f = '<div class="card"><b>Разделы приложений</b><div class="note">{0}</div><div class="bars" style="margin-top:12px">{1}</div></div>'
-    $f -f $note, ($rows -join '')
+    $f = '<div class="card partc"><div class="head"><b>Разделы приложений</b>{0}</div><div class="note">{1}</div><div class="bars" style="margin-top:12px">{2}</div></div>'
+    $f -f (New-FoldButtons '.partc'), $note, ($rows -join '')
 }
 
 # Функция рисует дерево OU всех доменов
