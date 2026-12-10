@@ -595,7 +595,7 @@ function Get-AdSnapshot
     $i = 0
     foreach ($name in $doms)
     {
-        Write-Progress -Activity 'Сбор данных AD' -Status "Домен $name" -PercentComplete (100 * $i / $doms.Count)
+        Write-Progress -Activity 'ADAtlas: сбор данных' -Status "Домен $name" -PercentComplete (100 * $i / $doms.Count)
         $i++
         $srv = @{ Server=$name } + $Cred
         try
@@ -894,7 +894,7 @@ function Get-AdSnapshot
         $domain.Unlinked = @($domain.Gpos | Where-Object { -not $_.Links.Count } | ForEach-Object -MemberName Name)
     }
 
-    Write-Progress -Activity 'Сбор данных AD' -Status 'Сайты, подсети, репликация' -PercentComplete 90
+    Write-Progress -Activity 'ADAtlas: сбор данных' -Status 'Сайты, подсети, репликация' -PercentComplete 90
     $subnets =
     foreach ($net in Get-ADReplicationSubnet @Params -Filter *)
     {
@@ -1081,7 +1081,7 @@ function Get-AdSnapshot
             Sort-Object)
     }
     catch { }
-    Write-Progress -Activity 'Сбор данных AD' -Completed
+    Write-Progress -Activity 'ADAtlas: сбор данных' -Completed
 
     # Опрос каждого DC: заодно видно, кто недоступен
     $i = 0
@@ -3372,7 +3372,7 @@ function Show-ScanMenu
     $titleW = [math]::Min($titleW, [math]::Max(10, $width - 30))
 
     # Цвета SGR: 96 — голубой, 97 — белый, 37 — серый, 90 — тёмно-серый, 30;106 — чёрный на голубом
-    $title = 'Отчёт Active Directory · что сканировать?'
+    $title = 'ADAtlas · что сканировать?'
     $line = '─' * ($title.Length + 4)
     $head =
         (Format-MenuLine 2 @(, @("┌$line┐", '36')) $width),
