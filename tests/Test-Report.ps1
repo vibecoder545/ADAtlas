@@ -28,6 +28,10 @@ $Big        = $null
 # Ответы на вопросы меню выбора домена: сначала неверный ввод, потом номер
 $Answers = [System.Collections.Generic.Queue[string]]::new()
 
+# Меню стрелками: включено ли оно и какие клавиши «нажимаются»
+$MenuKeys = $false
+$MenuQueue = [System.Collections.Generic.Queue[string]]::new()
+
 #endregion Конфигурация
 
 #region Функции
@@ -75,6 +79,20 @@ $end = $text.IndexOf('#region Main')
 . ([scriptblock]::Create($text.Substring($start, $end - $start)))
 . (Join-Path -Path $PSScriptRoot -ChildPath 'AdStub.ps1')
 New-Item -ItemType Directory -Path $OutPath -Force | Out-Null
+
+# Подмены консоли меню идут после загрузки скрипта, иначе их перекроют его функции с теми же именами
+
+# Функция подменяет проверку консоли: меню стрелками включается переменной $MenuKeys
+function Test-MenuKeys
+{
+    $MenuKeys
+}
+
+# Функция подменяет чтение клавиши: берёт следующую из очереди $MenuQueue
+function Read-MenuKey
+{
+    $MenuQueue.Dequeue()
+}
 
 #endregion Загрузка
 
@@ -170,6 +188,43 @@ Invoke-Check 'Холдинг: выбор домена' `
     $Answers.Enqueue("$index")
     $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
     Assert-True ($scope.Server -eq 'kz.partner.com') "Выбран не тот пункт: $($scope.Server)"
+}
+
+Invoke-Check 'Холдинг: меню стрелками' `
+{
+    $params = @{ Server='holding.local' }
+    $choices = @(Get-ScanChoice -Params $params -Cred @{} 3>$null)
+    $index = [array]::IndexOf(@($choices | ForEach-Object -MemberName Title), 'kz.partner.com')
+    $script:MenuKeys = $true
+    try
+    {
+        # Вниз до домена доверенного леса, лишняя стрелка вверх и обратно, Enter
+        foreach ($k in (@('DownArrow') * $index) + 'UpArrow', 'DownArrow', 'Enter')
+        {
+            $MenuQueue.Enqueue($k)
+        }
+        $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+        Assert-True ($scope.Server -eq 'kz.partner.com') "Стрелками выбран не тот пункт: $($scope.Server)"
+
+        # Стрелка вверх с первого пункта ведёт на последний; Enter на первом — весь лес
+        $MenuQueue.Enqueue('UpArrow')
+        $MenuQueue.Enqueue('Enter')
+        $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+        Assert-True ($scope.Title -eq $choices[-1].Title) "Вверх с первого пункта: $($scope.Title)"
+        $MenuQueue.Enqueue('Enter')
+        $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+        Assert-True (-not @($scope.Domains).Count) 'Первый пункт должен выбрать весь лес'
+
+        # Esc — выход без сбора
+        $MenuQueue.Enqueue('Escape')
+        $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+        Assert-True ($null -eq $scope) 'Esc должен отменить выбор'
+    }
+    finally
+    {
+        $script:MenuKeys = $false
+        $MenuQueue.Clear()
+    }
 }
 
 Invoke-Check 'Холдинг: отчёт' `

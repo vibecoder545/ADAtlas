@@ -3295,6 +3295,166 @@ function Get-ScanChoice
     $choices
 }
 
+# Функция проверяет, можно ли выбирать стрелками: нужна обычная консоль без перенаправленного ввода
+function Test-MenuKeys
+{
+    $Host.Name -eq 'ConsoleHost' -and -not [Console]::IsInputRedirected
+}
+
+# Функция ждёт нажатия клавиши и возвращает её имя: UpArrow, Enter, Escape
+function Read-MenuKey
+{
+    [string][Console]::ReadKey($true).Key
+}
+
+# Функция ставит курсор в начало меню для перерисовки; без консоли ничего не делает
+function Set-MenuTop
+{
+    param([int]$Top)
+    try { [Console]::SetCursorPosition(0, $Top) }
+    catch { }
+}
+
+# Функция возвращает номер пункта после нажатия клавиши: стрелки ходят по кругу, Home и End — к краям
+function Get-MenuMove
+{
+    param([int]$Index, [string]$Key, [int]$Count)
+    switch ($Key)
+    {
+        'UpArrow'   { ($Index - 1 + $Count) % $Count }
+        'DownArrow' { ($Index + 1) % $Count }
+        'PageUp'    { [math]::Max(0, $Index - 10) }
+        'PageDown'  { [math]::Min($Count - 1, $Index + 10) }
+        'Home'      { 0 }
+        'End'       { $Count - 1 }
+        default     { $Index }
+    }
+}
+
+# Функция пишет строку меню из кусков (текст, цвет, фон) и добивает её пробелами до ширины окна,
+# чтобы при перерисовке не оставалось хвостов прежних строк
+function Write-MenuLine
+{
+    param([object[]]$Parts, [int]$Width)
+    $used = 0
+    foreach ($p in $Parts)
+    {
+        if ($used -ge $Width - 1) { break }
+        $text = Get-Short $p[0] ($Width - 1 - $used)
+        $params = @{ Object=$text; NoNewline=$true; ForegroundColor=$p[1] }
+        if ($p.Count -gt 2) { $params.BackgroundColor = $p[2] }
+        Write-Host @params
+        $used += $text.Length
+    }
+    Write-Host -Object (' ' * [math]::Max(0, $Width - 1 - $used))
+}
+
+# Функция показывает меню выбора стрелками и возвращает выбранный пункт или $null, если нажат Esc
+function Show-ScanMenu
+{
+    param([object[]]$Choices)
+    $width = 100
+    $height = 30
+    try
+    {
+        $width = [Console]::WindowWidth
+        $height = [Console]::WindowHeight
+    }
+    catch { }
+
+    # Строки меню: заголовок группы (номер -1) и её пункты
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $group = $null
+    for ($i = 0; $i -lt $Choices.Count; $i++)
+    {
+        if ($Choices[$i].Group -ne $group)
+        {
+            $group = $Choices[$i].Group
+            $rows.Add(@(-1, $group))
+        }
+        $rows.Add(@($i, ''))
+    }
+    $view = [math]::Max(4, [math]::Min($rows.Count, $height - 10))
+
+    $title = 'Отчёт Active Directory · что сканировать?'
+    $line = '─' * ($title.Length + 4)
+    Write-Host -Object ''
+    Write-Host -Object "  ┌$line┐" -ForegroundColor DarkCyan
+    Write-Host -Object '  │  ' -ForegroundColor DarkCyan -NoNewline
+    Write-Host -Object $title -ForegroundColor White -NoNewline
+    Write-Host -Object '  │' -ForegroundColor DarkCyan
+    Write-Host -Object "  └$line┘" -ForegroundColor DarkCyan
+
+    $sel = 0
+    $first = 0
+    $top = -1
+    $cursor = $true
+    try
+    {
+        $cursor = [Console]::CursorVisible
+        [Console]::CursorVisible = $false
+    }
+    catch { }
+
+    try
+    {
+        while ($true)
+        {
+            # Окно прокрутки держит выбранный пункт на виду, а над первым пунктом группы — её заголовок
+            $at = 0
+            while ($rows[$at][0] -ne $sel)
+            {
+                $at++
+            }
+            if ($at -lt $first) { $first = $at }
+            if ($at -ge $first + $view) { $first = $at - $view + 1 }
+            if ($at -eq $first -and $first -gt 0 -and $rows[$first - 1][0] -eq -1) { $first-- }
+
+            if ($top -ge 0) { Set-MenuTop $top }
+            $above = if ($first -gt 0) { "    ↑ ещё $first" } else { '' }
+            Write-MenuLine @(, @($above, 'DarkGray')) $width
+            for ($r = $first; $r -lt $first + $view; $r++)
+            {
+                $num, $text = $rows[$r]
+                if ($num -lt 0)
+                {
+                    Write-MenuLine @(, @("  $text", 'Cyan')) $width
+                    continue
+                }
+                $c = $Choices[$num]
+                $note = if ($c.Note) { "  $($c.Note)" } else { '' }
+                if ($num -eq $sel) { $parts = @('  ', 'Gray'), @(" ► $($c.Title) ", 'Black', 'Cyan'), @($note, 'Gray') }
+                else { $parts = @('  ', 'Gray'), @("   $($c.Title) ", 'Gray'), @($note, 'DarkGray') }
+                Write-MenuLine $parts $width
+            }
+            $rest = $rows.Count - $first - $view
+            $below = if ($rest -gt 0) { "    ↓ ещё $rest" } else { '' }
+            Write-MenuLine @(, @($below, 'DarkGray')) $width
+            $help =
+                @('  ↑↓', 'White'), @(' выбор   ', 'DarkGray'), @('Enter', 'White'),
+                @(' сканировать   ', 'DarkGray'), @('Esc', 'White'), @(' выход', 'DarkGray')
+            Write-MenuLine $help $width
+
+            # Первая отрисовка могла прокрутить окно: начало меню считается от курсора после неё
+            if ($top -lt 0)
+            {
+                try { $top = [Console]::CursorTop - $view - 3 }
+                catch { $top = 0 }
+            }
+
+            $key = Read-MenuKey
+            if ($key -eq 'Enter') { return $Choices[$sel] }
+            if ($key -eq 'Escape') { return }
+            $sel = Get-MenuMove $sel $key $Choices.Count
+        }
+    }
+    finally
+    {
+        try { [Console]::CursorVisible = $cursor }
+        catch { }
+    }
+}
+
 # Функция определяет, что сканировать: по -Domain, а без него спрашивает пользователя
 function Select-ScanScope
 {
@@ -3314,6 +3474,15 @@ function Select-ScanScope
 
     # Выбирать не из чего или запуск без консоли — берём весь лес
     if ($choices.Count -le 2 -or -not [Environment]::UserInteractive) { return $all }
+
+    # Стрелками — в обычной консоли; в ISE и при перенаправленном вводе — по номеру
+    if (Test-MenuKeys)
+    {
+        $pick = Show-ScanMenu $choices
+        if ($null -eq $pick) { return }
+        if ([array]::IndexOf($choices, $pick) -eq 0) { return $all }
+        return $pick
+    }
 
     $group = ''
     for ($i = 0; $i -lt $choices.Count; $i++)
@@ -3360,6 +3529,11 @@ if (-not $Target) { $Target = [string](Get-ADDomainController -Discover -Service
 Write-Host -Object "Контроллер: $Target" -ForegroundColor Cyan
 
 $scope = Select-ScanScope -Params (@{ Server=$Target } + $cred) -Cred $cred -Domain $Domain
+if (-not $scope)
+{
+    Write-Host -Object 'Выход без сбора данных' -ForegroundColor Yellow
+    return
+}
 Write-Host -Object "Собираю данные: $($scope.Title)" -ForegroundColor Cyan
 $snap = Get-AdSnapshot -Params (@{ Server=$scope.Server } + $cred) -Cred $cred -Only $scope.Domains
 
