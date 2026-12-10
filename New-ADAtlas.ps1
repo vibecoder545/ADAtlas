@@ -86,6 +86,9 @@ $OsEnd =
     @('^Windows 11 24H2$', '2027-10-12'),
     @('^Windows 11 25H2$', '2028-10-10')
 
+# Когда даты $OsEnd последний раз сверяли с жизненным циклом Microsoft: через год в шапке отчёта предупреждение
+$OsChecked = '2026-12-10'
+
 # Выпуски Windows 10, 11 и Windows Server без года по номеру сборки: в названии ОС из AD их нет
 $OsRelease =
 @{
@@ -2378,6 +2381,14 @@ function New-HeaderChips
     if ($Snap.Tombstone) { $tombstone = "Tombstone: $($Snap.Tombstone) дн." }
     if ($Snap.Tombstone -eq -1) { $tombstone = 'Tombstone: не прочитан' }
     $chips.Add($tombstone)
+
+    $checked = [datetime]$OsChecked
+    if ($checked.AddYears(1) -lt (Get-Date))
+    {
+        $old = 'Сроки поддержки ОС сверены {0}: метки «без поддержки» могли устареть' -f $checked.ToString('dd.MM.yyyy')
+        $chips.Add($old)
+        $hot[$old] = $true
+    }
 
     $html =
     foreach ($chip in $chips)

@@ -121,6 +121,14 @@ Invoke-Check 'Малая компания: сбор и отчёт' `
     $html = New-SummaryHtml $snap
     Assert-True ($html -match '<nav class="top">') 'Нет панели переходов'
 
+    # Таблица сроков ОС сверена давно: в шапке предупреждение; свежая — предупреждения нет
+    Assert-True ($html -notmatch 'Сроки поддержки ОС сверены') 'Предупреждение о старой таблице ОС при свежей сверке'
+    $saved = $OsChecked
+    $script:OsChecked = (Get-Date).AddYears(-2).ToString('yyyy-MM-dd')
+    try { $chips = [string](New-HeaderChips $snap) }
+    finally { $script:OsChecked = $saved }
+    Assert-True ($chips -match 'chip hot">Сроки поддержки ОС сверены') 'Нет предупреждения о старой таблице сроков ОС'
+
     # Сайтов два и они связаны: подписи «Сайты без связей» нет
     Assert-True ($html -notmatch 'Сайты без связей</text>') 'Связанные сайты подписаны как сайты без связей'
 
