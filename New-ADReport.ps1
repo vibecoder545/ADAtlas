@@ -3295,24 +3295,16 @@ function Get-ScanChoice
     $choices
 }
 
-# Функция проверяет, можно ли выбирать стрелками: нужна обычная консоль без перенаправленного ввода
+# Функция проверяет, можно ли выбирать стрелками: нужна обычная консоль с VT, без перенаправленного ввода
 function Test-MenuKeys
 {
-    $Host.Name -eq 'ConsoleHost' -and -not [Console]::IsInputRedirected
+    $Host.Name -eq 'ConsoleHost' -and $Host.UI.SupportsVirtualTerminal -and -not [Console]::IsInputRedirected
 }
 
 # Функция ждёт нажатия клавиши и возвращает её имя: UpArrow, Enter, Escape
 function Read-MenuKey
 {
     [string][Console]::ReadKey($true).Key
-}
-
-# Функция ставит курсор в начало меню для перерисовки; без консоли ничего не делает
-function Set-MenuTop
-{
-    param([int]$Top)
-    try { [Console]::SetCursorPosition(0, $Top) }
-    catch { }
 }
 
 # Функция возвращает номер пункта после нажатия клавиши: стрелки ходят по кругу, Home и End — к краям
@@ -3331,28 +3323,30 @@ function Get-MenuMove
     }
 }
 
-# Функция пишет строку меню из кусков (текст, цвет, фон) и добивает её пробелами до ширины окна,
-# чтобы при перерисовке не оставалось хвостов прежних строк
-function Write-MenuLine
+# Функция собирает строку меню из кусков (текст, цвет SGR) в последовательностях VT: строка стирается целиком,
+# отступ ставится позицией курсора. Пробелы в начале строки не годятся: Windows Terminal теряет их при перерисовке
+function Format-MenuLine
 {
-    param([object[]]$Parts, [int]$Width)
-    $used = 0
+    param([int]$Indent, [object[]]$Parts, [int]$Width)
+    $e = [char]27
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append(('{0}[2K{0}[{1}G' -f $e, ($Indent + 1)))
+    $used = $Indent
     foreach ($p in $Parts)
     {
         if ($used -ge $Width - 1) { break }
         $text = Get-Short $p[0] ($Width - 1 - $used)
-        $params = @{ Object=$text; NoNewline=$true; ForegroundColor=$p[1] }
-        if ($p.Count -gt 2) { $params.BackgroundColor = $p[2] }
-        Write-Host @params
+        [void]$sb.Append(('{0}[{1}m{2}{0}[0m' -f $e, $p[1], $text))
         $used += $text.Length
     }
-    Write-Host -Object (' ' * [math]::Max(0, $Width - 1 - $used))
+    $sb.ToString()
 }
 
 # Функция показывает меню выбора стрелками и возвращает выбранный пункт или $null, если нажат Esc
 function Show-ScanMenu
 {
     param([object[]]$Choices)
+    $e = [char]27
     $width = 100
     $height = 30
     try
@@ -3376,26 +3370,20 @@ function Show-ScanMenu
     }
     $view = [math]::Max(4, [math]::Min($rows.Count, $height - 10))
 
+    # Цвета SGR: 96 — голубой, 97 — белый, 37 — серый, 90 — тёмно-серый, 30;106 — чёрный на голубом
     $title = 'Отчёт Active Directory · что сканировать?'
     $line = '─' * ($title.Length + 4)
+    $head =
+        (Format-MenuLine 2 @(, @("┌$line┐", '36')) $width),
+        (Format-MenuLine 2 @(@('│  ', '36'), @($title, '97'), @('  │', '36')) $width),
+        (Format-MenuLine 2 @(, @("└$line┘", '36')) $width)
     Write-Host -Object ''
-    Write-Host -Object "  ┌$line┐" -ForegroundColor DarkCyan
-    Write-Host -Object '  │  ' -ForegroundColor DarkCyan -NoNewline
-    Write-Host -Object $title -ForegroundColor White -NoNewline
-    Write-Host -Object '  │' -ForegroundColor DarkCyan
-    Write-Host -Object "  └$line┘" -ForegroundColor DarkCyan
+    Write-Host -Object ($head -join "`n")
 
     $sel = 0
     $first = 0
-    $top = -1
-    $cursor = $true
-    try
-    {
-        $cursor = [Console]::CursorVisible
-        [Console]::CursorVisible = $false
-    }
-    catch { }
-
+    $drawn = 0
+    Write-Host -Object "$e[?25l" -NoNewline
     try
     {
         while ($true)
@@ -3410,37 +3398,35 @@ function Show-ScanMenu
             if ($at -ge $first + $view) { $first = $at - $view + 1 }
             if ($at -eq $first -and $first -gt 0 -and $rows[$first - 1][0] -eq -1) { $first-- }
 
-            if ($top -ge 0) { Set-MenuTop $top }
-            $above = if ($first -gt 0) { "    ↑ ещё $first" } else { '' }
-            Write-MenuLine @(, @($above, 'DarkGray')) $width
+            $lines = [System.Collections.Generic.List[string]]::new()
+            $above = if ($first -gt 0) { "↑ ещё $first" } else { '' }
+            $lines.Add((Format-MenuLine 4 @(, @($above, '90')) $width))
             for ($r = $first; $r -lt $first + $view; $r++)
             {
                 $num, $text = $rows[$r]
                 if ($num -lt 0)
                 {
-                    Write-MenuLine @(, @("  $text", 'Cyan')) $width
+                    $lines.Add((Format-MenuLine 2 @(, @($text, '96')) $width))
                     continue
                 }
                 $c = $Choices[$num]
                 $note = if ($c.Note) { "  $($c.Note)" } else { '' }
-                if ($num -eq $sel) { $parts = @('  ', 'Gray'), @(" ► $($c.Title) ", 'Black', 'Cyan'), @($note, 'Gray') }
-                else { $parts = @('  ', 'Gray'), @("   $($c.Title) ", 'Gray'), @($note, 'DarkGray') }
-                Write-MenuLine $parts $width
+                if ($num -eq $sel) { $parts = @(" ► $($c.Title) ", '30;106'), @($note, '37') }
+                else { $parts = @("   $($c.Title) ", '37'), @($note, '90') }
+                $lines.Add((Format-MenuLine 2 $parts $width))
             }
             $rest = $rows.Count - $first - $view
-            $below = if ($rest -gt 0) { "    ↓ ещё $rest" } else { '' }
-            Write-MenuLine @(, @($below, 'DarkGray')) $width
+            $below = if ($rest -gt 0) { "↓ ещё $rest" } else { '' }
+            $lines.Add((Format-MenuLine 4 @(, @($below, '90')) $width))
             $help =
-                @('  ↑↓', 'White'), @(' выбор   ', 'DarkGray'), @('Enter', 'White'),
-                @(' сканировать   ', 'DarkGray'), @('Esc', 'White'), @(' выход', 'DarkGray')
-            Write-MenuLine $help $width
+                @('↑↓', '97'), @(' выбор   ', '90'), @('Enter', '97'),
+                @(' сканировать   ', '90'), @('Esc', '97'), @(' выход', '90')
+            $lines.Add((Format-MenuLine 2 $help $width))
 
-            # Первая отрисовка могла прокрутить окно: начало меню считается от курсора после неё
-            if ($top -lt 0)
-            {
-                try { $top = [Console]::CursorTop - $view - 3 }
-                catch { $top = 0 }
-            }
+            # Перерисовка поверх прежнего меню: курсор поднимается на столько строк, сколько их было
+            $up = if ($drawn) { '{0}[{1}F' -f $e, $drawn } else { '' }
+            Write-Host -Object ($up + ($lines -join "`n"))
+            $drawn = $lines.Count
 
             $key = Read-MenuKey
             if ($key -eq 'Enter') { return $Choices[$sel] }
@@ -3450,8 +3436,7 @@ function Show-ScanMenu
     }
     finally
     {
-        try { [Console]::CursorVisible = $cursor }
-        catch { }
+        Write-Host -Object "$e[?25h" -NoNewline
     }
 }
 
