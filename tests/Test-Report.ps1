@@ -120,6 +120,7 @@ Invoke-Check 'Малая компания: сбор и отчёт' `
 
     $html = New-SummaryHtml $snap
     Assert-True ($html -match '<nav class="top">') 'Нет панели переходов'
+    Assert-True ($html -notmatch '<details[^>]*open') 'В отчёте малой компании есть блоки, раскрытые по умолчанию'
     $html | Set-Content -Path (Join-Path -Path $OutPath -ChildPath 'small.html') -Encoding UTF8
 }
 
@@ -262,6 +263,9 @@ Invoke-Check 'Холдинг: отчёт' `
     # Плитки «Коротко»: в разметке их число, чтобы раскладка делила их на ровные ряды
     $tileCount = ([regex]::Matches($html, 'class="card kpi')).Count
     Assert-True ($html -match ('<div class="grid kpis" style="--n:{0};' -f $tileCount)) "Число плиток в разметке не совпадает с $tileCount"
+
+    # Всё, что сворачивается, по умолчанию свёрнуто
+    Assert-True ($html -notmatch '<details[^>]*open') 'Есть блоки, раскрытые по умолчанию'
 
     # Тема: светлая по умолчанию, тёмная только переключателем
     Assert-True ($html -match '<input type="checkbox" id="dark">') 'Нет переключателя тёмной темы'

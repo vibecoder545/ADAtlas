@@ -2148,7 +2148,7 @@ function New-OuRow
 # Функция рисует дерево OU одного домена с итогами по поддеревьям
 function New-OuTree
 {
-    param($Domain, [switch]$Open)
+    param($Domain)
     $ous = @($Domain.Ous | Where-Object { $_ })
     $kids = @{}
     foreach ($o in $ous)
@@ -2188,9 +2188,8 @@ function New-OuTree
     $f = '<span class="nm"><b>{0}</b> · OU: {1}</span><span>{2}</span><span>{3}</span><span>{4}</span>'
     $summary = $f -f (Protect-Html $Domain.Name), (Format-Num $ous.Count),
         (Format-Num $Domain.Users), (Format-Num $Domain.Comps), $gpo
-    $openAttr = if ($Open) { ' open' } else { '' }
-    $f = '<details class="dom"{0}><summary>{1}</summary><div class="kids">{2}</div></details>'
-    $f -f $openAttr, $summary, ($rows -join '')
+    $f = '<details class="dom"><summary>{0}</summary><div class="kids">{1}</div></details>'
+    $f -f $summary, ($rows -join '')
 }
 
 # Функция рисует карточку с таблицей; если в строках есть раскрывающиеся списки — с кнопками «развернуть всё · свернуть»
@@ -2663,8 +2662,7 @@ function New-OuCard
     if (-not $domains.Count) { return '' }
 
     # Небольшой лес открыт сразу, большой — свёрнут до доменов
-    $open = @($Snap.Domains).Count -le 3
-    $trees = ($domains | ForEach-Object { New-OuTree $_ -Open:$open }) -join ''
+    $trees = ($domains | ForEach-Object { New-OuTree $_ }) -join ''
     $note = 'Числа по всему поддереву, наведите на OU для DN и прямых объектов. Метки: блокировка наследования GPO, пустые OU, учётки вне OU.'
     $head = '<div class="hd"><span>OU</span><span>Пользователи</span><span>ПК</span><span>GPO</span></div>'
     $f = '<div class="card"><div class="head"><span class="note" style="margin:0">{0}</span>{1}</div><div class="ou">{2}{3}</div></div>'
@@ -2679,7 +2677,6 @@ function New-GpoCard
     if (-not $domains.Count) { return '' }
 
     $status = @{ 0='вся'; 1='только компьютер'; 2='только пользователь'; 3='<span class="hot">отключена</span>' }
-    $open = $domains.Count -le 3
     $trees =
     foreach ($d in $domains)
     {
@@ -2708,8 +2705,7 @@ function New-GpoCard
         $unlinked = @($d.Gpos | Where-Object { -not @($_.Links).Count }).Count
         $f = '<span class="nm"><b>{0}</b> · GPO: {1}, без ссылок: {2}</span><span></span><span></span><span></span>'
         $summary = $f -f (Protect-Html $d.Name), @($d.Gpos).Count, $unlinked
-        $openAttr = if ($open) { ' open' } else { '' }
-        '<details class="dom"{0}><summary>{1}</summary><div class="kids">{2}</div></details>' -f $openAttr, $summary, ($rows -join '')
+        '<details class="dom"><summary>{0}</summary><div class="kids">{1}</div></details>' -f $summary, ($rows -join '')
     }
     $note = 'Нажмите на политику, чтобы увидеть, где она привязана: сайты, домены и OU.'
     $head = '<div class="hd"><span>GPO</span><span>Действует</span><span>Изменена</span><span>Ссылок</span></div>'
