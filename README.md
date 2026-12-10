@@ -1,6 +1,6 @@
-# New-ADReport
+# ADAtlas
 
-Опись леса Active Directory одной HTML-страницей: схемы, таблицы и замечания о целостности структуры.
+Атлас леса Active Directory: схемы, опись и замечания о целостности структуры на одной HTML-странице.
 
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows&logoColor=white)
@@ -14,14 +14,14 @@
 ## Быстрый старт
 
 ```powershell
-.\New-ADReport.ps1
+.\New-ADAtlas.ps1
 ```
 
 Скрипт покажет домены леса и доверенных лесов, спросит, что сканировать, соберёт данные и откроет отчёт.
 
 ```powershell
-.\New-ADReport.ps1 -Domain eu.corp.local
-.\New-ADReport.ps1 -Domain * -Target dc1.corp.local -Credential (Get-Credential)
+.\New-ADAtlas.ps1 -Domain eu.corp.local
+.\New-ADAtlas.ps1 -Domain * -Target dc1.corp.local -Credential (Get-Credential)
 ```
 
 | Параметр | Описание |
@@ -192,7 +192,7 @@
 ## Структура
 
 ```
-New-ADReport.ps1       скрипт: сбор, схемы, отчёт
+New-ADAtlas.ps1        скрипт: сбор, схемы, отчёт
 README.md              описание
 LICENSE                лицензия MIT
 tests\AdStub.ps1       заглушки командлетов AD и модель леса

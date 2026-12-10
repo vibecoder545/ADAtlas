@@ -1,6 +1,6 @@
 ﻿<#
     .SYNOPSIS
-        HTML-отчёт о структуре леса Active Directory
+        ADAtlas — атлас леса Active Directory: схемы, опись и замечания одной HTML-страницей
     .DESCRIPTION
         Только читает AD через модуль ActiveDirectory (RSAT), ничего не устанавливает и не меняет.
         Собирает домены, доверия, сайты, подсети, репликацию, OU, учётные записи, GPO, PKI, Exchange, SCCM и DHCP
@@ -14,11 +14,11 @@
         -OutDir      папка для отчётов; по умолчанию Reports рядом со скриптом
     .NOTES
     ===========================================================================
-        Название:       New-ADReport.ps1
+        Название:       New-ADAtlas.ps1
         Автор:          Vibe Coder
         Организация:
         Изменен:        10.12.2026
-        Версия:         1.1.0
+        Версия:         1.2.0
     ===========================================================================
 #>
 
@@ -2941,15 +2941,15 @@ function New-SummaryHtml
     @"
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<script>try { if (localStorage.getItem('adreport-theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {}</script>
-<title>AD · $forest</title><style>$PageCss</style></head>
+<script>try { if ((localStorage.getItem('adatlas-theme') || localStorage.getItem('adreport-theme')) === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {}</script>
+<title>ADAtlas · $forest</title><style>$PageCss</style></head>
 <body>
 <svg width="0" height="0" style="position:absolute"><defs>
 <marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--mute)"/></marker>
 <marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--s1)"/></marker>
 <marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--s2)"/></marker>
 </defs></svg>
-<nav class="top"><b>AD · $forest</b>$($nav -join '')<label class="theme" title="Тёмная тема"><input type="checkbox" id="dark"><i></i>Тёмная тема</label></nav>
+<nav class="top"><b>ADAtlas · $forest</b>$($nav -join '')<label class="theme" title="Тёмная тема"><input type="checkbox" id="dark"><i></i>Тёмная тема</label></nav>
 <main>
 <h1>Active Directory · $forest</h1>
 <div class="sub">Снимок от $date · схемы открываются по клику</div>
@@ -3148,8 +3148,8 @@ $PageJs =
 @'
 var dark = document.getElementById('dark');
 function theme(on) { document.documentElement.setAttribute('data-theme', on ? 'dark' : 'light'); dark.checked = on; }
-try { theme(localStorage.getItem('adreport-theme') === 'dark'); } catch (e) { theme(false); }
-dark.onchange = function () { theme(dark.checked); try { localStorage.setItem('adreport-theme', dark.checked ? 'dark' : 'light'); } catch (e) {} };
+try { theme((localStorage.getItem('adatlas-theme') || localStorage.getItem('adreport-theme')) === 'dark'); } catch (e) { theme(false); }
+dark.onchange = function () { theme(dark.checked); try { localStorage.setItem('adatlas-theme', dark.checked ? 'dark' : 'light'); } catch (e) {} };
 var lb = document.getElementById('lb'), box = lb.querySelector('.stage'), side = lb.querySelector('.side'), vb0 = null, vb = null, drag = null;
 function apply() { box.firstElementChild.setAttribute('viewBox', vb.join(' ')); }
 document.querySelectorAll('.dia > div').forEach(function (d) {
@@ -3186,10 +3186,10 @@ window.addEventListener('mousemove', function (e) {
 window.addEventListener('mouseup', function () { setTimeout(function () { drag = null; }, 0); });
 box.onclick = function (e) { e.stopPropagation(); if (drag && drag.moved) return; vb = vb0.slice(); apply(); };
 side.onclick = function (e) { e.stopPropagation(); };
-try { side.classList.toggle('min', localStorage.getItem('adreport-legend') === 'min'); } catch (e) {}
+try { side.classList.toggle('min', localStorage.getItem('adatlas-legend') === 'min'); } catch (e) {}
 side.querySelector('.lgh').onclick = function () {
   var min = side.classList.toggle('min');
-  try { localStorage.setItem('adreport-legend', min ? 'min' : 'full'); } catch (e) {}
+  try { localStorage.setItem('adatlas-legend', min ? 'min' : 'full'); } catch (e) {}
 };
 lb.querySelector('.hint').onclick = function (e) { e.stopPropagation(); };
 lb.onclick = function () { lb.hidden = true; };

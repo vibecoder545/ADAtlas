@@ -1,8 +1,8 @@
 ﻿<#
     .SYNOPSIS
-        Проверка New-ADReport.ps1 без живого домена
+        Проверка New-ADAtlas.ps1 без живого домена
     .DESCRIPTION
-        Берёт функции прямо из New-ADReport.ps1 и подменяет только командлеты AD заглушками из AdStub.ps1.
+        Берёт функции прямо из New-ADAtlas.ps1 и подменяет только командлеты AD заглушками из AdStub.ps1.
         Сбор и отчёт идут настоящим кодом в строгом режиме на двух компаниях: малой и холдинге с типичными
         проблемами. Отчёты сохраняются в tests\out. Код выхода 1, если хоть одна проверка не прошла.
     .NOTES
@@ -20,7 +20,7 @@ Set-StrictMode -Version Latest
 
 #region Конфигурация
 
-$ScriptPath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'New-ADReport.ps1'
+$ScriptPath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'New-ADAtlas.ps1'
 $OutPath    = Join-Path -Path $PSScriptRoot -ChildPath 'out'
 $Results    = [System.Collections.Generic.List[object]]::new()
 $Big        = $null
@@ -98,7 +98,7 @@ function Read-MenuKey
 
 #region Проверки
 
-Invoke-Check 'Синтаксис New-ADReport.ps1' `
+Invoke-Check 'Синтаксис New-ADAtlas.ps1' `
 {
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$errors)
