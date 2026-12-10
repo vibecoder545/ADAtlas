@@ -18,7 +18,7 @@
         Автор:          Vibe Coder
         Организация:
         Изменен:        10.12.2026
-        Версия:         1.3.0
+        Версия:         1.4.0
     ===========================================================================
 #>
 
@@ -418,10 +418,18 @@ function Get-DnDomain
     $parts -join '.'
 }
 
+# Функция возвращает пометку « · отключена» для отключённой учётки: бит 2 в userAccountControl
+function Get-DisabledMark
+{
+    param($Object)
+    $uac = $Object.PSObject.Properties['userAccountControl']
+    if ($uac -and ([int]$uac.Value -band 2)) { ' · отключена' } else { '' }
+}
+
 # Функция раскрывает участников группы по атрибуту member, без Get-ADGroupMember: он падает на участниках
 # из других лесов. Вложенные группы обходятся, объекты других доменов леса читаются с их домена,
 # ForeignSecurityPrincipals переводятся из SID в имя через доверие. Учётки, у которых группа основная
-# (primaryGroupID), в атрибуте member не видны и ищутся отдельно
+# (primaryGroupID), в атрибуте member не видны и ищутся отдельно. Отключённая учётка помечается « · отключена»
 function Get-GroupMemberList
 {
     param([string]$GroupDn, [hashtable]$Cred)
@@ -457,7 +465,8 @@ function Get-GroupMemberList
             $rid = $sidText -replace '^.+-'
             try
             {
-                $primary = @(Get-ADObject -Server $domain @Cred -LDAPFilter "(primaryGroupID=$rid)" -Properties 'msDS-PrincipalName')
+                $props = 'msDS-PrincipalName', 'userAccountControl'
+                $primary = @(Get-ADObject -Server $domain @Cred -LDAPFilter "(primaryGroupID=$rid)" -Properties $props)
             }
             catch
             {
@@ -471,7 +480,7 @@ function Get-GroupMemberList
             $seen[$pDn] = $true
             $pName = $p.'msDS-PrincipalName'
             if (-not $pName) { $pName = Get-Rdn $pDn }
-            $result.Add(('{0} · основная группа{1}' -f $pName, $via))
+            $result.Add(('{0}{1} · основная группа{2}' -f $pName, (Get-DisabledMark $p), $via))
         }
         foreach ($m in @($group.member))
         {
@@ -490,7 +499,8 @@ function Get-GroupMemberList
             }
             try
             {
-                $obj = Get-ADObject -Server (Get-DnDomain $m) @Cred -Identity $m -Properties objectClass, 'msDS-PrincipalName'
+                $props = 'objectClass', 'msDS-PrincipalName', 'userAccountControl'
+                $obj = Get-ADObject -Server (Get-DnDomain $m) @Cred -Identity $m -Properties $props
             }
             catch
             {
@@ -506,7 +516,7 @@ function Get-GroupMemberList
                 continue
             }
             $seen[$m] = $true
-            $result.Add("$name$via")
+            $result.Add(('{0}{1}{2}' -f $name, (Get-DisabledMark $obj), $via))
         }
     }
     $result
@@ -1237,10 +1247,10 @@ function Get-AdSnapshot
 
 #region Схемы
 
-# Функция рисует узел схемы: прямоугольник с заголовком и строками
+# Функция рисует узел схемы: прямоугольник с заголовком в Heads строк и строками под ним
 function New-SvgBox
 {
-    param([double]$X, [double]$Y, [int]$Width, [int]$Height, [string[]]$Lines, [string]$Class, [string]$Tip)
+    param([double]$X, [double]$Y, [int]$Width, [int]$Height, [string[]]$Lines, [string]$Class, [string]$Tip, [int]$Heads = 1)
     $left = [int]($X - $Width / 2)
     $top  = [int]($Y - $Height / 2)
     $cx   = [int]$X
@@ -1249,11 +1259,39 @@ function New-SvgBox
     $texts =
     for ($i = 0; $i -lt $Lines.Count; $i++)
     {
-        $cls = if ($i) { 's' } else { 'h' }
+        $cls = if ($i -ge $Heads) { 's' } else { 'h' }
         '<text x="{0}" y="{1}" class="{2}">{3}</text>' -f $cx, ($top + 22 + 17 * $i), $cls, (Protect-Html $Lines[$i])
     }
     $f = '<g class="node {0}"><title>{1}</title><rect x="{2}" y="{3}" width="{4}" height="{5}" rx="10"/>{6}</g>'
     $f -f $Class, (Protect-Html $Tip), $left, $top, $Width, $Height, ($texts -join '')
+}
+
+# Функция делит длинную подпись на строки по словам; не поместившийся хвост обрезается многоточием
+function Split-SvgText
+{
+    param([string]$Text, [int]$Max, [int]$Count = 2)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $cur = ''
+    foreach ($word in ($Text -split ' '))
+    {
+        if ($cur -and ($cur.Length + 1 + $word.Length) -gt $Max)
+        {
+            $lines.Add($cur)
+            $cur = $word
+        }
+        else { $cur = ('{0} {1}' -f $cur, $word).Trim() }
+    }
+    $lines.Add($cur)
+    if ($lines.Count -gt $Count)
+    {
+        $tail = $lines.GetRange($Count - 1, $lines.Count - $Count + 1) -join ' '
+        $lines = $lines.GetRange(0, $Count - 1)
+        $lines.Add($tail)
+    }
+    foreach ($line in $lines)
+    {
+        Get-Short $line $Max
+    }
 }
 
 # Функция рисует подпись-«таблетку» на линии
@@ -2116,49 +2154,67 @@ function New-TreeSvg
     $boxes =
     foreach ($n in $Nodes)
     {
-        New-SvgBox $pos[$n.Id][0] $pos[$n.Id][1] $Width $Height $n.Lines $n.Cls
+        $tip   = if ($n.PSObject.Properties['Tip']) { $n.Tip } else { '' }
+        $heads = if ($n.PSObject.Properties['Heads']) { $n.Heads } else { 1 }
+        New-SvgBox $pos[$n.Id][0] $pos[$n.Id][1] $Width $Height $n.Lines $n.Cls $tip $heads
     }
     New-Svg $pos $Width $Height ((@($edges) + @($boxes)) -join '') $Legend
 }
 
-# Функция рисует иерархию центров сертификации
+# Функция рисует иерархию центров сертификации. Длинное имя CA переносится на вторую строку, сервер и список
+# шаблонов — в подсказке блока
 function New-CaSvg
 {
     param($Snap)
     if (-not @($Snap.Ca).Count) { return }
     $subjects = @($Snap.Ca | ForEach-Object -MemberName Subject)
+    $missing = @($Snap.Ca |
+        Where-Object { $_.Subject -ne $_.Issuer -and $subjects -notcontains $_.Issuer } |
+        ForEach-Object -MemberName Issuer |
+        Select-Object -Unique)
+
+    # Высота блоков одна на всю схему: по самому длинному имени, короткие блоки добираются пустыми строками
+    $names = @($Snap.Ca | ForEach-Object { Get-CnName $_.Subject }) + @($missing | ForEach-Object { Get-CnName $_ })
+    $rows = 3 + @($names | ForEach-Object { @(Split-SvgText $_ 30).Count } | Measure-Object -Maximum).Maximum
 
     $nodes =
     foreach ($ca in $Snap.Ca)
     {
         $self = $ca.Subject -eq $ca.Issuer
         $kind = 'корневой, только в AD (офлайн?)'
-        if ($ca.Kind -eq 'issuing') { $kind = 'выдающий · {0}' -f $ca.Host }
-        if ($ca.Kind -eq 'issuing' -and $self) { $kind = 'корневой, выдаёт · {0}' -f $ca.Host }
-        $exp = 'действует до {0}' -f $ca.NotAfter
+        if ($ca.Kind -eq 'issuing') { $kind = 'выдающий' }
+        if ($ca.Kind -eq 'issuing' -and $self) { $kind = 'корневой, выдаёт сертификаты' }
+        $exp = 'до {0}' -f $ca.NotAfter
         if ($ca.Days -lt $CaDays) { $exp = '⚠ до {0}' -f $ca.NotAfter }
         if ($ca.Days -lt 0) { $exp = '⚠ истёк {0}' -f $ca.NotAfter }
+        if ($ca.Kind -eq 'issuing') { $exp = '{0} · шаблонов: {1}' -f $exp, $ca.Templates }
 
-        $tpl = if ($ca.Kind -eq 'issuing') { 'шаблонов: {0}' -f $ca.Templates } else { '' }
+        $tip = [System.Collections.Generic.List[string]]::new()
+        $tip.Add($ca.Subject)
+        if (-not $self) { $tip.Add("Издатель: $($ca.Issuer)") }
+        if ($ca.Host) { $tip.Add("Сервер: $($ca.Host)") }
+        $tip.Add("Действует до: $($ca.NotAfter)")
+        if (@($ca.TplNames).Count) { $tip.Add(('Шаблоны: {0}' -f (@($ca.TplNames) -join ', '))) }
+
+        $name = @(Split-SvgText (Get-CnName $ca.Subject) 30)
+        $lines = @($name) + @($kind, (Get-Short $ca.Host 40), $exp | Where-Object { $_ })
+        $lines += @('') * ($rows - $lines.Count)
         $cls = if ($ca.Days -lt $CaDays) { 'bad' } elseif ($self) { 'root' } else { '' }
         $parent = if ($self) { $null } else { $ca.Issuer }
-        $lines = (Get-Short (Get-CnName $ca.Subject) 30), (Get-Short $kind 34), $exp, $tpl
-        [pscustomobject]@{ Id=$ca.Subject; Parent=$parent; Lines=$lines; Cls=$cls }
+        [pscustomobject]@{ Id=$ca.Subject; Parent=$parent; Lines=$lines; Cls=$cls; Tip=($tip -join "`n"); Heads=$name.Count }
     }
 
     # Издатели, которых нет в AD: внешний или удалённый корневой CA
-    $missing = @($Snap.Ca |
-        Where-Object { $_.Subject -ne $_.Issuer -and $subjects -notcontains $_.Issuer } |
-        ForEach-Object -MemberName Issuer |
-        Select-Object -Unique)
     $extNodes =
     foreach ($issuer in $missing)
     {
-        $lines = (Get-Short (Get-CnName $issuer) 30), 'нет в AD', '', ''
-        [pscustomobject]@{ Id=$issuer; Parent=$null; Lines=$lines; Cls='ext' }
+        $name = @(Split-SvgText (Get-CnName $issuer) 30)
+        $lines = @($name) + @('нет в AD')
+        $lines += @('') * ($rows - $lines.Count)
+        [pscustomobject]@{ Id=$issuer; Parent=$null; Lines=$lines; Cls='ext'; Tip=$issuer; Heads=$name.Count }
     }
     $legend = @('box', 'root', 'корневой CA'), @('box', '', 'выдающий CA'), @('box', 'ext', 'издатель вне AD'), @('box', 'bad', "сертификат истекает за $CaDays дней или истёк")
-    New-TreeSvg (@($nodes) + @($extNodes)) 250 94 $legend
+    New-TreeSvg (@($nodes) + @($extNodes)) 280 (26 + 17 * $rows) $legend
 }
 
 # Функция рисует организацию Exchange: DAG и серверы
@@ -2184,8 +2240,10 @@ function New-ExchangeSvg
         $old = Test-OldExchange $s.Version
         $ver = if ($old) { '⚠ {0} без поддержки' -f ($s.Version -split ' · ')[0] } else { $s.Version }
         $cls = if ($old) { 'bad' } else { '' }
-        $lines = $s.Name, (Get-Short $ver 32), (Get-Short $s.Site 30)
-        [pscustomobject]@{ Id="srv:$($s.Name)"; Parent=$parent; Lines=$lines; Cls=$cls }
+        $where = @($s.Roles, $s.Site | Where-Object { $_ }) -join ' · '
+        $lines = $s.Name, (Get-Short $ver 32), (Get-Short $where 32)
+        $tip = "{0}`n{1}`nРоли: {2}`nСайт: {3}" -f $s.Fqdn, $s.Version, $s.Roles, $s.Site
+        [pscustomobject]@{ Id="srv:$($s.Name)"; Parent=$parent; Lines=$lines; Cls=$cls; Tip=$tip }
     }
     $legend = @('box', 'root', 'организация'), @('box', '', 'DAG или сервер'), @('box', 'bad', 'версия без поддержки')
     New-TreeSvg (@($orgNode) + @($dagNodes) + @($srvNodes)) 230 76 $legend
@@ -2195,15 +2253,17 @@ function New-ExchangeSvg
 
 #region Отчет
 
-# Функция рисует значения метками; слишком длинный список обрезается до $ListLimit
+# Функция рисует значения метками; слишком длинный список обрезается до $ListLimit. Значения, подходящие
+# под шаблон Dim, бледнеют
 function New-Chips
 {
-    param([object[]]$Items)
+    param([object[]]$Items, [string]$Dim)
     $list = @($Items | Where-Object { $_ })
     $chips = [System.Collections.Generic.List[string]]::new()
     foreach ($item in ($list | Select-Object -First $ListLimit))
     {
-        $chips.Add(('<span class="chip">{0}</span>' -f (Protect-Html $item)))
+        $cls = if ($Dim -and $item -match $Dim) { 'chip off' } else { 'chip' }
+        $chips.Add(('<span class="{0}">{1}</span>' -f $cls, (Protect-Html $item)))
     }
     if ($list.Count -gt $ListLimit)
     {
@@ -2606,8 +2666,8 @@ function New-DiagramCards
         @('Лес и доверия', 'Домены леса по деревьям и доверия с другими лесами и доменами. Наведите на линию для подробностей.', $forestSvg),
         @('Сайты и связи', 'В центре — главный сайт, ветки — регионы. На линиях: стоимость и интервал, если они отличаются от обычных. Наведите на сайт для списка подсетей.', $sitesSvg),
         @('Репликация', 'Сайты по веткам связей и DC в них. Наведите на линию между сайтами для списка соединений.', $replSvg),
-        @('Центр сертификации', 'Иерархия CA из AD.', $caSvg),
-        @('Exchange', 'Организация, DAG и серверы. Без поддержки — все версии, кроме Exchange SE.', $exchangeSvg)
+        @('Центр сертификации', "Иерархия CA из AD, шаблонов сертификатов в AD: $($Snap.Templates). Наведите на CA для сервера и списка шаблонов.", $caSvg),
+        @('Exchange', 'Организация, DAG и серверы с ролями и сайтом. Без поддержки — все версии, кроме Exchange SE.', $exchangeSvg)
     )
     $html =
     foreach ($dia in $diagrams)
@@ -2929,6 +2989,7 @@ function New-PrivCard
     param($Snap)
     $domains = @($Snap.Priv | ForEach-Object -MemberName Domain | Select-Object -Unique)
     if (-not $domains.Count) { return '' }
+    $offMark = ' · отключена'
 
     $rows =
     foreach ($groupName in $PrivOrder)
@@ -2941,11 +3002,18 @@ function New-PrivCard
             $g = $groups | Where-Object { $_.Domain -eq $domainName } | Select-Object -First 1
             if (-not $g) { '<span></span>' }
             elseif ($g.Count -lt 0) { '<span title="Участники не прочитаны">—</span>' }
-            else { '<span>{0}</span>' -f $g.Count }
+            else
+            {
+                $off = @($g.Members | Where-Object { $_ -match $offMark }).Count
+                if ($off) { '<span title="И отключённых: {0}">{1}</span>' -f $off, ($g.Count - $off) }
+                else { '<span>{0}</span>' -f $g.Count }
+            }
         }
-        $members = @($groups | ForEach-Object { @($_.Members | Where-Object { $_ }) })
+
+        # Отключённые учётки не считаются и идут в конце списка бледными
+        $members = @($groups | ForEach-Object { @($_.Members | Where-Object { $_ }) } | Sort-Object -Property { $_ -match $offMark }, { $_ })
         $summary = '<span class="nm" title="{0}">{0}</span>{1}' -f $groupName, ($cells -join '')
-        if (@($members).Count) { '<details><summary>{0}</summary><div class="chips">{1}</div></details>' -f $summary, (New-Chips $members) }
+        if (@($members).Count) { '<details><summary>{0}</summary><div class="chips">{1}</div></details>' -f $summary, (New-Chips $members $offMark) }
         else { '<div class="row">{0}</div>' -f $summary }
     }
     $head = ($domains | ForEach-Object { '<span title="{0}">{0}</span>' -f (Protect-Html $_) }) -join ''
@@ -2954,52 +3022,19 @@ function New-PrivCard
     # Один человек может прийти в группы разными путями: хвост « · через …» при подсчёте отбрасывается
     $total = @($Snap.Priv |
         Where-Object { $_.Count -gt 0 } |
-        ForEach-Object { @($_.Members | Where-Object { $_ }) } |
+        ForEach-Object { @($_.Members | Where-Object { $_ -and $_ -notmatch $offMark }) } |
         ForEach-Object { $_ -replace ' · .*$' } |
         Select-Object -Unique).Count
-    $note = 'Групп: {0}, доменов: {1}, разных участников: {2}. Числа — с учётом вложенности. Нажмите на группу, чтобы увидеть состав.' -f @($rows).Count, $domains.Count, $total
+    $note = 'Групп: {0}, доменов: {1}, разных участников: {2}. Числа — с учётом вложенности, без отключённых учёток. Нажмите на группу, чтобы увидеть состав.' -f @($rows).Count, $domains.Count, $total
     $f = '<div class="card privc"><div class="head"><b>Привилегированные группы</b>{0}</div><div class="note">{1}</div><div class="ou priv" style="--cols:{2}"><div class="hd"><span>Группа</span>{3}</div>{4}</div></div>'
     $f -f (New-FoldButtons '.privc'), $note, $cols, $head, ($rows -join '')
 }
 
-# Функция рисует карточки сервисов, опубликованных в AD: Exchange, PKI, SCCM, DHCP
+# Функция рисует карточки сервисов, опубликованных в AD: SCCM и DHCP. У CA и Exchange вместо таблиц — схемы
 function New-ServiceCards
 {
     param($Snap)
     $cards = [System.Collections.Generic.List[string]]::new()
-
-    $ex = $Snap.Exchange
-    if ($ex)
-    {
-        $rows =
-        foreach ($s in ($ex.Servers | Sort-Object -Property Name))
-        {
-            $flag = if (Test-OldExchange $s.Version) { '<span class="flag">⚠ без поддержки</span>' } else { '' }
-            $f = '<tr><td><b title="{0}">{1}</b></td><td>{2}{3}</td><td>{4}</td><td>{5}</td><td>{6}</td></tr>'
-            $f -f (Protect-Html $s.Fqdn), (Protect-Html $s.Name), (Protect-Html $s.Version), $flag,
-                (Protect-Html $s.Roles), (Protect-Html $s.Site), (Protect-Html $s.Dag)
-        }
-        $title = 'Exchange · {0}' -f (Protect-Html $ex.Org)
-        $note = 'Схема: {0} · баз: {1} · DAG: {2}' -f $ex.Schema, $ex.Dbs, @($ex.Dags).Count
-        $cards.Add((New-TableCard $title $note @('Сервер', 'Версия', 'Роли', 'Сайт', 'DAG') $rows))
-    }
-
-    if (@($Snap.Ca).Count)
-    {
-        $rows =
-        foreach ($ca in ($Snap.Ca | Sort-Object -Property Kind, Name))
-        {
-            $exp = Protect-Html $ca.NotAfter
-            if ($ca.Days -lt $CaDays) { $exp = '{0}<span class="flag">⚠ {1} дн.</span>' -f $exp, $ca.Days }
-            $kind = if ($ca.Kind -eq 'issuing') { 'выдающий' } else { 'корневой' }
-            $tpl = if ($ca.Kind -eq 'issuing') { New-Fold 'шаблоны' $ca.TplNames } else { '' }
-            if ($ca.Kind -eq 'issuing' -and -not $tpl) { $tpl = '0' }
-            $f = '<tr><td><b>{0}</b></td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td></tr>'
-            $f -f (Protect-Html $ca.Name), $kind, (Protect-Html $ca.Host), $exp, $tpl
-        }
-        $note = "Шаблонов сертификатов в AD: $($Snap.Templates)"
-        $cards.Add((New-TableCard 'Центры сертификации' $note @('CA', 'Тип', 'Сервер', 'Действует до', 'Шаблоны') $rows))
-    }
 
     if (@($Snap.Sccm).Count)
     {
@@ -3118,7 +3153,7 @@ function New-SummaryHtml
 <div class="chips">$chips</div>
 $($body -join "`n")
 <footer>Исходные данные: <a href="data.json">data.json</a> в папке отчёта</footer>
-</main><div id="lb" hidden><div class="lbw"><button class="close" title="Закрыть (Esc)" aria-label="Закрыть">✕</button><div class="side"><button class="lgh" title="Свернуть или развернуть обозначения">Обозначения<span></span></button><div class="lgb"></div></div><div class="stage"></div><p class="hint"><b>Колесо</b> — масштаб · <b>перетащить</b> — сдвиг · <b>щелчок</b> — исходный вид</p></div></div><script>$PageJs</script></body></html>
+</main><div id="lb" hidden><div class="lbw"><button class="close" title="Закрыть (Esc)" aria-label="Закрыть">✕</button><div class="stage"></div><div class="col"><div class="side"><button class="lgh" title="Свернуть или развернуть обозначения">Обозначения<span></span></button><div class="lgb"></div></div><ul class="hint"><li><b>Колесо</b> — масштаб</li><li><b>Перетащить</b> — сдвиг</li><li><b>Щелчок</b> — исходный вид</li></ul></div></div></div><script>$PageJs</script></body></html>
 "@
 }
 
@@ -3247,15 +3282,17 @@ footer { margin-top: 32px; color: var(--ink2); font-size: 12px; } footer a { col
 #lb .lbw { position: relative; height: 100%; background: var(--card); border-radius: 12px; }
 #lb .stage { position: absolute; inset: 0; padding: 16px; box-sizing: border-box; border-radius: 12px; overflow: hidden; cursor: grab; }
 #lb .stage:active { cursor: grabbing; } #lb .stage svg.d { width: 100%; height: 100%; }
-#lb .side, #lb .hint { position: absolute; z-index: 2; background: var(--card); border: 1.5px solid var(--s1); box-shadow: 0 4px 18px rgba(0,0,0,.22); }
-#lb .side { top: 14px; right: 14px; max-height: calc(100% - 90px); overflow: auto; border-radius: 10px; padding: 12px 16px; } #lb .side[hidden] { display: none; }
+#lb .col { position: absolute; z-index: 2; top: 14px; right: 14px; max-height: calc(100% - 28px); display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+#lb .side, #lb .hint { background: var(--card); border: 1.5px solid var(--s1); box-shadow: 0 4px 18px rgba(0,0,0,.22); border-radius: 10px; padding: 12px 16px; }
+#lb .side { min-height: 0; overflow: auto; } #lb .side[hidden] { display: none; }
 #lb .side .lgd { flex-direction: column; gap: 8px; font-size: 13px; color: var(--ink); }
 #lb .lgh { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin: 0 0 8px; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-weight: 600; font-size: 13px; cursor: pointer; }
 #lb .lgh span { width: 28px; height: 28px; margin: -4px -6px -4px 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--s1); }
 #lb .lgh span::before { content: '▴'; font-size: 22px; line-height: 1; } #lb .lgh:hover span { background: color-mix(in srgb, var(--s1) 12%, transparent); }
 #lb .side.min .lgh { margin: 0; } #lb .side.min .lgh span::before { content: '▾'; } #lb .side.min .lgb { display: none; }
-#lb .hint { bottom: 14px; left: 50%; transform: translateX(-50%); margin: 0; padding: 7px 16px; border-radius: 18px; color: var(--ink2); font-size: 13px; white-space: nowrap; }
-#lb .hint b { color: var(--ink); }
+#lb .col.min .hint { display: none; }
+#lb .hint { flex: none; margin: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--ink2); white-space: nowrap; }
+#lb .hint b { color: var(--ink); font-weight: 600; }
 #lb .close { position: absolute; z-index: 3; top: -20px; right: -20px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--bad); color: #fff; font-size: 20px; line-height: 40px; padding: 0; cursor: pointer; box-shadow: 0 3px 12px rgba(0,0,0,.3); }
 #lb .close:hover { filter: brightness(1.15); transform: scale(1.08); }
 #lb[hidden] { display: none; }
@@ -3284,7 +3321,7 @@ nav.top a.on { background: var(--sec); color: var(--on-sec); border-color: trans
 button.lnk { font-weight: 500; font-size: 13px; padding: 4px 10px; border-radius: 16px; letter-spacing: .1px; }
 button.lnk:hover { background: color-mix(in srgb, var(--s1) 10%, transparent); }
 .chip { border-radius: 8px; border-color: var(--line); padding: 3px 10px; background: none; font-weight: 500; }
-.chip.hot { background: var(--warn-c); color: var(--on-warn-c); border-color: transparent; }
+.chip.hot { background: var(--warn-c); color: var(--on-warn-c); border-color: transparent; } .chip.off { opacity: .5; }
 .tag { border-radius: 6px; padding: 1px 8px; font-weight: 500; background: var(--sec); color: var(--on-sec); }
 .tag.role { background: var(--pc); color: var(--on-pc); } .tag.bad { background: var(--err-c); color: var(--on-err-c); }
 .tag.warn { background: var(--warn-c); color: var(--on-warn-c); }
@@ -3297,7 +3334,7 @@ tbody tr:hover td { background: var(--sc-low); }
 .fold summary { border-radius: 8px; padding: 5px 8px; margin-left: -8px; } .fold summary:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .d .site rect { fill: var(--sc-low); } .d .pill rect { fill: var(--sc-low); }
 #lb { background: rgba(0,0,0,.6); } #lb .lbw { border-radius: 28px; box-shadow: var(--e2); } #lb .stage { border-radius: 28px; padding: 24px; }
-#lb .side, #lb .hint { background: var(--sc-low); } #lb .side { border-radius: 16px; top: 18px; right: 18px; }
+#lb .side, #lb .hint { background: var(--sc-low); border-radius: 16px; } #lb .col { top: 18px; right: 18px; max-height: calc(100% - 36px); }
 .grid.kpis { grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
 @media (max-width: 1500px) { .grid.kpis { grid-template-columns: repeat(var(--h), minmax(0, 1fr)); } }
 @media (max-width: 900px) { .grid.kpis { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); } }
@@ -3312,7 +3349,7 @@ var dark = document.getElementById('dark');
 function theme(on) { document.documentElement.setAttribute('data-theme', on ? 'dark' : 'light'); dark.checked = on; }
 try { theme((localStorage.getItem('adatlas-theme') || localStorage.getItem('adreport-theme')) === 'dark'); } catch (e) { theme(false); }
 dark.onchange = function () { theme(dark.checked); try { localStorage.setItem('adatlas-theme', dark.checked ? 'dark' : 'light'); } catch (e) {} };
-var lb = document.getElementById('lb'), box = lb.querySelector('.stage'), side = lb.querySelector('.side'), vb0 = null, vb = null, drag = null;
+var lb = document.getElementById('lb'), box = lb.querySelector('.stage'), col = lb.querySelector('.col'), side = lb.querySelector('.side'), vb0 = null, vb = null, drag = null;
 function apply() { box.firstElementChild.setAttribute('viewBox', vb.join(' ')); }
 document.querySelectorAll('.dia > div').forEach(function (d) {
   d.onclick = function () {
@@ -3347,13 +3384,14 @@ window.addEventListener('mousemove', function (e) {
 });
 window.addEventListener('mouseup', function () { setTimeout(function () { drag = null; }, 0); });
 box.onclick = function (e) { e.stopPropagation(); if (drag && drag.moved) return; vb = vb0.slice(); apply(); };
-side.onclick = function (e) { e.stopPropagation(); };
-try { side.classList.toggle('min', localStorage.getItem('adatlas-legend') === 'min'); } catch (e) {}
+col.onclick = function (e) { e.stopPropagation(); };
+function fold(min) { side.classList.toggle('min', min); col.classList.toggle('min', min); }
+try { fold(localStorage.getItem('adatlas-legend') === 'min'); } catch (e) {}
 side.querySelector('.lgh').onclick = function () {
-  var min = side.classList.toggle('min');
+  var min = !side.classList.contains('min');
+  fold(min);
   try { localStorage.setItem('adatlas-legend', min ? 'min' : 'full'); } catch (e) {}
 };
-lb.querySelector('.hint').onclick = function (e) { e.stopPropagation(); };
 lb.onclick = function () { lb.hidden = true; };
 lb.querySelector('.close').onclick = function (e) { e.stopPropagation(); lb.hidden = true; };
 document.onkeydown = function (e) { if (e.key === 'Escape') lb.hidden = true; };
@@ -3395,7 +3433,7 @@ function Get-ScanChoice
     $choices = [System.Collections.Generic.List[object]]::new()
     $add =
     {
-        param([string]$Group, [string]$Title, [string]$Server, [string[]]$Domains, [string]$Note)
+        param([string]$Group, [string]$Title, [string]$Server, [string[]]$Domains, [string]$Note, [string]$Forest)
         $item =
         [pscustomobject] `
         @{
@@ -3404,12 +3442,14 @@ function Get-ScanChoice
             Server  = $Server
             Domains = $Domains
             Note    = $Note
+            Forest  = $Forest
         }
         $choices.Add($item)
     }
 
+    # Пункт «Все домены леса» — только если доменов больше одного, иначе он повторяет единственный домен
     $local = "Лес $($forest.Name)"
-    & $add $local ('Все домены леса ({0})' -f $domains.Count) $Params.Server @() ''
+    if ($domains.Count -gt 1) { & $add $local ('Все домены леса ({0})' -f $domains.Count) $Params.Server @() '' $forest.Name }
     foreach ($name in $domains)
     {
         $note = if ($name -eq $forest.RootDomain) { 'корень леса' } else { '' }
@@ -3440,12 +3480,18 @@ function Get-ScanChoice
             try
             {
                 $other = Get-ADForest -Server $target @Cred
-                foreach ($otherName in ($other.Domains | Sort-Object -Property @{ e={$_ -ne $other.RootDomain} }, @{ e={$_} }))
+                $otherGroup = "Доверенный лес $($other.Name)"
+                $otherDomains = @($other.Domains | Sort-Object -Property @{ e={$_ -ne $other.RootDomain} }, @{ e={$_} })
+                if ($otherDomains.Count -gt 1)
+                {
+                    & $add $otherGroup ('Все домены леса ({0})' -f $otherDomains.Count) $target @() $note $other.Name
+                }
+                foreach ($otherName in $otherDomains)
                 {
                     if ($otherName -ne $target -and $seen.ContainsKey($otherName)) { continue }
                     $seen[$otherName] = $true
                     $marks = @(if ($otherName -eq $other.RootDomain) { 'корень леса' }) + @(if ($note) { $note })
-                    & $add "Доверенный лес $($other.Name)" $otherName $otherName @($otherName) ($marks -join ' · ')
+                    & $add $otherGroup $otherName $otherName @($otherName) ($marks -join ' · ')
                 }
             }
             catch
@@ -3607,6 +3653,14 @@ function Show-ScanMenu
     }
 }
 
+# Функция превращает выбранный пункт меню в область сканирования; пункт «Все домены леса» — весь его лес
+function Get-PickScope
+{
+    param($Pick)
+    if ($Pick.Domains.Count) { return $Pick }
+    [pscustomobject]@{ Title="все домены леса $($Pick.Forest)"; Server=$Pick.Server; Domains=@() }
+}
+
 # Функция определяет, что сканировать: по -Domain, а без него спрашивает пользователя
 function Select-ScanScope
 {
@@ -3625,15 +3679,14 @@ function Select-ScanScope
     }
 
     # Выбирать не из чего или запуск без консоли — берём весь лес
-    if ($choices.Count -le 2 -or -not [Environment]::UserInteractive) { return $all }
+    if ($choices.Count -le 1 -or -not [Environment]::UserInteractive) { return $all }
 
     # Стрелками — в обычной консоли; в ISE и при перенаправленном вводе — по номеру
     if (Test-MenuKeys)
     {
         $pick = Show-ScanMenu $choices
         if ($null -eq $pick) { return }
-        if ([array]::IndexOf($choices, $pick) -eq 0) { return $all }
-        return $pick
+        return Get-PickScope $pick
     }
 
     $group = ''
@@ -3655,8 +3708,7 @@ function Select-ScanScope
         $n = 0
         if ([int]::TryParse($answer, [ref]$n) -and $n -ge 0 -and $n -lt $choices.Count)
         {
-            if ($n -eq 0) { return $all }
-            return $choices[$n]
+            return Get-PickScope $choices[$n]
         }
         Write-Host -Object "Нужен номер от 0 до $($choices.Count - 1)" -ForegroundColor Yellow
     }

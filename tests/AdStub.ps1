@@ -16,7 +16,7 @@
         Автор:          Vibe Coder
         Организация:
         Изменен:        10.12.2026
-        Версия:         2.2.0
+        Версия:         2.3.0
     ===========================================================================
 #>
 
@@ -184,8 +184,9 @@ function Get-StubOsVersion
 # Функция регистрирует объект для обхода групп: класс, имя вида ДОМЕН\логин и участники
 function Add-StubObject
 {
-    param([string]$Dn, [string]$Class, [string]$Principal, [string[]]$Member, [string]$Sid, [int]$Primary)
-    $StubModel.Objects[$Dn] = @{ objectClass=$Class; Principal=$Principal; member=@($Member | Where-Object { $_ }); Sid=$Sid; Primary=$Primary }
+    param([string]$Dn, [string]$Class, [string]$Principal, [string[]]$Member, [string]$Sid, [int]$Primary, [switch]$Disabled)
+    $uac = if ($Disabled) { 514 } else { 512 }
+    $StubModel.Objects[$Dn] = @{ objectClass=$Class; Principal=$Principal; member=@($Member | Where-Object { $_ }); Sid=$Sid; Primary=$Primary; Uac=$uac }
 }
 
 # Функция добавляет ссылку GPO на контейнер: opt 1 — ссылка отключена, 2 — принудительная
@@ -463,6 +464,11 @@ function Add-StubUsers
         Add-StubUser $Domain $login "OU=Admins,$company" $rid $true (Get-StubLogon 2) (Get-Date).AddYears(-2) $false
         Add-StubObject "CN=$login,OU=Admins,$company" 'user' "$nb\$login" @()
     }
+
+    # Отключённый администратор остался в группах: в отчёте он не считается
+    $rid++
+    Add-StubUser $Domain 'adm.old' "OU=Admins,$company" $rid $false $StubModel.Now.AddDays(-400).ToFileTime() (Get-Date).AddYears(-6) $false
+    Add-StubObject "CN=adm.old,OU=Admins,$company" 'user' "$nb\adm.old" @() -Disabled
 }
 
 # Функция строит компьютеры: рабочие станции по городам и серверы главного города
@@ -593,7 +599,7 @@ function Add-StubGroups
 
     # Administrators содержит Domain Admins и Enterprise Admins корня леса, как в настоящем AD
     Add-StubObject $admins 'group' 'BUILTIN\Administrators' @($domainAdmins, "CN=Administrator,CN=Users,$dn", "CN=Enterprise Admins,CN=Users,$rootDn")
-    Add-StubObject $domainAdmins 'group' "$nb\Domain Admins" @("CN=Administrator,CN=Users,$dn", $tier0) "$($Domain.Sid)-512"
+    Add-StubObject $domainAdmins 'group' "$nb\Domain Admins" @("CN=Administrator,CN=Users,$dn", $tier0, "CN=adm.old,OU=Admins,$company") "$($Domain.Sid)-512"
     Add-StubObject $tier0 'group' "$nb\GRP-Tier0-Admins" @("CN=adm.ivanov,OU=Admins,$company", $helpdesk)
     Add-StubObject $helpdesk 'group' "$nb\GRP-Helpdesk-Admins" @("CN=adm.lee,OU=Admins,$company")
     Add-StubObject "CN=Backup Operators,CN=Builtin,$dn" 'group' 'BUILTIN\Backup Operators' @("CN=svc.backup,OU=Service Accounts,$company")
@@ -704,10 +710,13 @@ function Add-StubServices
         # Корневой CA продлён: в AD рядом с действующим сертификатом лежит истёкший, и он идёт первым
         $oldRoot = New-StubCert "$company-ROOT-CA" -30 $null
         $sub1 = New-StubCert "$company-SUB-CA1" 120 $root
-        $sub2 = New-StubCert "$company-SUB-CA2" 1500 $root
+
+        # У второго выдающего CA длинное имя, как часто бывает в живых доменах: на схеме оно переносится
+        $sub2Name = "$($Spec.Company) Enterprise Issuing Certification Authority 2"
+        $sub2 = New-StubCert $sub2Name 1500 $root
         $m.RootCas.Add(@{ Name="$company-ROOT-CA"; Certs=@($oldRoot.RawData, $root.RawData) })
         $m.Issuing.Add(@{ Name="$company-SUB-CA1"; Host="pki01.$($m.Forest)"; Cert=$sub1.RawData; Templates=@($m.Templates | Select-Object -First 9) })
-        $m.Issuing.Add(@{ Name="$company-SUB-CA2"; Host="pki02.$($m.Forest)"; Cert=$sub2.RawData; Templates=@($m.Templates | Select-Object -Skip 4) })
+        $m.Issuing.Add(@{ Name=$sub2Name; Host="pki02.$($m.Forest)"; Cert=$sub2.RawData; Templates=@($m.Templates | Select-Object -Skip 4) })
     }
 
     if ($Spec['Exchange'])
@@ -1217,14 +1226,14 @@ function Get-ADObject
         foreach ($dn in @($m.Objects.Keys))
         {
             $o = $m.Objects[$dn]
-            if ($o.Primary -eq $rid -and (Get-StubDomainOf $dn) -eq $Server) { New-Stub @{ DistinguishedName=$dn; 'msDS-PrincipalName'=$o.Principal } }
+            if ($o.Primary -eq $rid -and (Get-StubDomainOf $dn) -eq $Server) { New-Stub @{ DistinguishedName=$dn; 'msDS-PrincipalName'=$o.Principal; userAccountControl=$o.Uac } }
         }
         return
     }
     if ($m.Objects.ContainsKey($Identity))
     {
         $o = $m.Objects[$Identity]
-        return New-Stub @{ objectClass=$o.objectClass; 'msDS-PrincipalName'=$o.Principal; member=$o.member; objectSid=$o.Sid }
+        return New-Stub @{ objectClass=$o.objectClass; 'msDS-PrincipalName'=$o.Principal; member=$o.member; objectSid=$o.Sid; userAccountControl=$o.Uac }
     }
     foreach ($d in $m.Domains.Values)
     {

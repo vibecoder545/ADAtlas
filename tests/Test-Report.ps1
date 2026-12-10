@@ -4,14 +4,14 @@
     .DESCRIPTION
         Берёт функции прямо из New-ADAtlas.ps1 и подменяет только командлеты AD заглушками из AdStub.ps1.
         Сбор и отчёт идут настоящим кодом в строгом режиме на двух компаниях: малой и холдинге с типичными
-        проблемами. Отчёты сохраняются в tests\out. Код выхода 1, если хоть одна проверка не прошла.
+        проблемами. Отчёты сохраняются в tests\out\small и tests\out\holding. Код выхода 1, если хоть одна проверка не прошла.
     .NOTES
     ===========================================================================
         Название:       Test-Report.ps1
         Автор:          Vibe Coder
         Организация:
         Изменен:        10.12.2026
-        Версия:         1.2.0
+        Версия:         1.3.0
     ===========================================================================
 #>
 
@@ -35,6 +35,16 @@ $MenuQueue = [System.Collections.Generic.Queue[string]]::new()
 #endregion Конфигурация
 
 #region Функции
+
+# Функция сохраняет отчёт как настоящий запуск: папка с index.html и data.json
+function Save-TestReport
+{
+    param([string]$Name, $Snap, [string]$Html)
+    $dir = (New-Item -ItemType Directory -Force -Path (Join-Path -Path $OutPath -ChildPath $Name)).FullName
+    $Html | Set-Content -Path (Join-Path -Path $dir -ChildPath 'index.html') -Encoding UTF8
+    $json = $Snap | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText((Join-Path -Path $dir -ChildPath 'data.json'), $json, [System.Text.UTF8Encoding]::new($false))
+}
 
 # Функция выполняет проверку и запоминает результат
 function Invoke-Check
@@ -117,6 +127,8 @@ Invoke-Check 'Малая компания: сбор и отчёт' `
     # Без доверий и с одним доменом выбирать нечего: меню не показывается
     $scope = Select-ScanScope -Params @{ Server='alpha.local' } -Cred @{} -Domain ''
     Assert-True (-not @($scope.Domains).Count) 'Для одного домена меню не нужно'
+    $titles = @(Get-ScanChoice -Params @{ Server='alpha.local' } -Cred @{} | ForEach-Object -MemberName Title)
+    Assert-True (-not @($titles -like 'Все домены*').Count) "Пункт «Все домены леса» при одном домене: $($titles -join ', ')"
 
     $html = New-SummaryHtml $snap
     Assert-True ($html -match '<nav class="top">') 'Нет панели переходов'
@@ -140,7 +152,7 @@ Invoke-Check 'Малая компания: сбор и отчёт' `
     Assert-True ($svg -notmatch 'Сайты без связей</text>') 'Единственный сайт подписан как сайт без связей'
     Assert-True ($svg -match 'class="node root"') 'Единственный сайт не показан центральным'
     Assert-True ($html -notmatch '<details[^>]*open') 'В отчёте малой компании есть блоки, раскрытые по умолчанию'
-    $html | Set-Content -Path (Join-Path -Path $OutPath -ChildPath 'small.html') -Encoding UTF8
+    Save-TestReport 'small' $snap $html
 }
 
 Invoke-Check 'Холдинг: сбор' `
@@ -234,6 +246,7 @@ Invoke-Check 'Холдинг: участники групп' `
     $expected =
         'HOLDING\Administrator',
         'HOLDING\svc.legacy · основная группа',
+        'HOLDING\adm.old · отключена',
         'HOLDING\adm.ivanov · через HOLDING\GRP-Tier0-Admins',
         'HOLDING\adm.lee · через HOLDING\GRP-Helpdesk-Admins',
         'EU\adm.schmidt · через HOLDING\GRP-Tier0-Admins',
@@ -244,6 +257,14 @@ Invoke-Check 'Холдинг: участники групп' `
         Assert-True ($members -contains $item) "Нет участника: $item"
     }
     Assert-True ($members.Count -eq $expected.Count) "Лишние или повторные участники: $($members -join ' | ')"
+
+    # Отключённая учётка не входит в число участников, а в списке идёт последней и бледной
+    $card = New-PrivCard $Big
+    $row = [regex]::Match($card, '<summary><span class="nm" title="Domain Admins">.*?</details>').Value
+    $first = [regex]::Match($row, '</span><span[^>]*>(\d+)</span>').Groups[1].Value
+    Assert-True ($first -eq ($expected.Count - 1)) "Domain Admins HOLDING: в числе $first, ожидалось без отключённой учётки"
+    Assert-True ($row -match '<span class="chip off">HOLDING\\adm\.old &#183; отключена<') 'Отключённая учётка не бледная'
+    Assert-True ($row -notmatch 'chip off.*<span class="chip">') 'Отключённые учётки не в конце списка'
 }
 
 Invoke-Check 'Холдинг: выбор домена' `
@@ -263,6 +284,14 @@ Invoke-Check 'Холдинг: выбор домена' `
     $Answers.Enqueue("$index")
     $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
     Assert-True ($scope.Server -eq 'kz.partner.com') "Выбран не тот пункт: $($scope.Server)"
+
+    # У доверенного леса из двух доменов свой пункт «Все домены леса»: весь лес с его сервера
+    $index = [array]::IndexOf(@($choices | ForEach-Object { '{0}/{1}' -f $_.Group, $_.Title }), 'Доверенный лес partner.com/Все домены леса (2)')
+    Assert-True ($index -gt 0) 'У доверенного леса partner.com нет пункта «Все домены леса»'
+    $Answers.Enqueue("$index")
+    $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+    $ok = $scope.Server -eq 'partner.com' -and -not @($scope.Domains).Count -and $scope.Title -eq 'все домены леса partner.com'
+    Assert-True $ok "Весь доверенный лес выбран неверно: $($scope.Title) · $($scope.Server) · $($scope.Domains)"
 }
 
 Invoke-Check 'Холдинг: меню стрелками' `
@@ -322,8 +351,14 @@ Invoke-Check 'Холдинг: отчёт' `
     Assert-True ($svgCount -eq 5) "Ожидалось 5 схем: $svgCount"
     Assert-True ($legendCount -eq $svgCount) "Легенд $legendCount на $svgCount схем"
     Assert-True ($html -match '<button class="close"') 'Нет кнопки закрытия увеличенной схемы'
-    Assert-True ($html -match '<p class="hint">') 'Нет подсказки управления'
+    Assert-True ($html -match '</div><ul class="hint">') 'Подсказка управления не под обозначениями'
     Assert-True ($html -match '<button class="lgh"') 'Обозначения нельзя свернуть'
+
+    # Длинное имя CA переносится на вторую строку заголовка; таблицы CA и Exchange не повторяют схемы
+    $caSvg = [string](New-CaSvg $Big)
+    Assert-True ($caSvg -match 'class="h">Holding Enterprise Issuing</text><text[^>]*class="h">Certification Authority 2</text>') 'Длинное имя CA не перенесено'
+    Assert-True ($caSvg -match 'Шаблоны: ') 'В подсказке CA нет списка шаблонов'
+    Assert-True ($html -notmatch '<b>Центры сертификации</b>|Exchange · Holding</b>') 'Таблицы CA и Exchange дублируют схемы'
 
     # Длинное имя сайта, оставшееся с установки леса, помещается в блок целиком
     Assert-True ($html -match 'class="h">Default-First-Site-Name</text>') 'Имя сайта Default-First-Site-Name обрезано на схеме'
@@ -361,7 +396,7 @@ Invoke-Check 'Холдинг: отчёт' `
     # Списки ОС и групп видны сразу, без общего разворота; раскрываются только отдельные строки
     Assert-True ($html -match 'class="card osc"><div class="head">.*?</div><div class="note">Всего ОС: [^<]*</div><div class="ou os">') 'Список ОС спрятан или без сводки'
     Assert-True ($html -match 'class="card privc"><div class="head">.*?</div><div class="note">Групп: [^<]*</div><div class="ou priv"') 'Таблица групп спрятана или без сводки'
-    $html | Set-Content -Path (Join-Path -Path $OutPath -ChildPath 'big.html') -Encoding UTF8
+    Save-TestReport 'holding' $Big $html
 }
 
 #endregion Проверки

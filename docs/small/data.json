@@ -1,0 +1,825 @@
+{
+    "Forest":  "alpha.local",
+    "AllDomains":  [
+                       "alpha.local"
+                   ],
+    "ForestMode":  "Windows2016Forest",
+    "Root":  "alpha.local",
+    "Schema":  "al-dc01.alpha.local",
+    "Naming":  "al-dc01.alpha.local",
+    "SchemaVer":  88,
+    "RecycleBin":  false,
+    "Tombstone":  180,
+    "Users":  {
+                  "Active":  129,
+                  "Disabled":  15,
+                  "NoExpire":  5,
+                  "Stale":  15
+              },
+    "Comps":  {
+                  "Active":  96,
+                  "Disabled":  8,
+                  "Stale":  9
+              },
+    "Groups":  29,
+    "GPO":  17,
+    "OS":  {
+               "Windows 11 24H2":  50,
+               "Windows 10 22H2":  23,
+               "Windows Server 2012 R2":  2,
+               "Windows Server 2019":  4,
+               "Windows Server 2022":  3,
+               "Mac OS X":  7,
+               "Windows 10 LTSC 1809":  2,
+               "Windows 11 23H2":  11,
+               "Windows Server 2025":  3
+           },
+    "Domains":  [
+                    {
+                        "Name":  "alpha.local",
+                        "NetBIOS":  "ALPHA",
+                        "Dn":  "DC=alpha,DC=local",
+                        "Mode":  "Windows2016Domain",
+                        "Parent":  null,
+                        "PDC":  "al-dc01.alpha.local",
+                        "RID":  "al-dc01.alpha.local",
+                        "Infra":  "al-dc01.alpha.local",
+                        "Users":  159,
+                        "Comps":  113,
+                        "DCs":  3,
+                        "Gpo":  17,
+                        "RootGpo":  1,
+                        "Unlinked":  [
+                                         "OLD - IE11 Settings",
+                                         "OLD - Proxy Settings 2018",
+                                         "TMP - Pilot Edge Policy"
+                                     ],
+                        "Gpos":  [
+                                     {
+                                         "Name":  "CMP - BitLocker",
+                                         "Status":  1,
+                                         "Version":  262177,
+                                         "Changed":  "23.08.2026",
+                                         "Links":  [
+                                                       "alpha.local/Alpha/Branch/Computers",
+                                                       "alpha.local/Alpha/Main/Computers · ссылка отключена"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "CMP - LAPS",
+                                         "Status":  1,
+                                         "Version":  131075,
+                                         "Changed":  "20.04.2026",
+                                         "Links":  [
+                                                       "alpha.local/Alpha"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "CMP - RDS Session Limits",
+                                         "Status":  0,
+                                         "Version":  34,
+                                         "Changed":  "22.11.2024",
+                                         "Links":  [
+                                                       "alpha.local/Alpha/Main/Servers/RDS"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "CMP - SQL Hardening",
+                                         "Status":  1,
+                                         "Version":  327683,
+                                         "Changed":  "13.12.2025",
+                                         "Links":  [
+                                                       "alpha.local/Alpha/Main/Servers/SQL"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "CMP - Windows Update Ring 1",
+                                         "Status":  1,
+                                         "Version":  589853,
+                                         "Changed":  "07.07.2025",
+                                         "Links":  [
+                                                       "alpha.local/Alpha/Main/Computers"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "CMP - Windows Update Ring 2",
+                                         "Status":  1,
+                                         "Version":  327710,
+                                         "Changed":  "14.04.2026",
+                                         "Links":  [
+                                                       "alpha.local/Alpha/Branch/Computers"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "Default Domain Controllers Policy",
+                                         "Status":  1,
+                                         "Version":  393254,
+                                         "Changed":  "02.07.2023",
+                                         "Links":  [
+                                                       "alpha.local/Domain Controllers"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "Default Domain Policy",
+                                         "Status":  0,
+                                         "Version":  655384,
+                                         "Changed":  "12.09.2025",
+                                         "Links":  [
+                                                       "alpha.local"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "OLD - IE11 Settings",
+                                         "Status":  0,
+                                         "Version":  458753,
+                                         "Changed":  "30.09.2026",
+                                         "Links":  [
+
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "OLD - Proxy Settings 2018",
+                                         "Status":  0,
+                                         "Version":  393249,
+                                         "Changed":  "19.07.2026",
+                                         "Links":  [
+
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "SEC - Admin Restrictions",
+                                         "Status":  0,
+                                         "Version":  65566,
+                                         "Changed":  "05.01.2026",
+                                         "Links":  [
+                                                       "alpha.local/Alpha/Admins · принудительно"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "SEC - Server Baseline",
+                                         "Status":  1,
+                                         "Version":  196633,
+                                         "Changed":  "19.12.2022",
+                                         "Links":  [
+                                                       "alpha.local/Alpha/Main/Servers"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "SEC - Workstation Baseline",
+                                         "Status":  1,
+                                         "Version":  327714,
+                                         "Changed":  "08.03.2025",
+                                         "Links":  [
+                                                       "alpha.local/Alpha/Branch/Computers",
+                                                       "alpha.local/Alpha/Main/Computers"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "TMP - Pilot Edge Policy",
+                                         "Status":  3,
+                                         "Version":  0,
+                                         "Changed":  "25.11.2023",
+                                         "Links":  [
+
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "USR - Desktop Wallpaper",
+                                         "Status":  2,
+                                         "Version":  655374,
+                                         "Changed":  "14.12.2022",
+                                         "Links":  [
+                                                       "alpha.local/Alpha"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "USR - Drive Mapping",
+                                         "Status":  2,
+                                         "Version":  655385,
+                                         "Changed":  "25.02.2023",
+                                         "Links":  [
+                                                       "alpha.local/Alpha/Branch/Users",
+                                                       "alpha.local/Alpha/Main/Users"
+                                                   ]
+                                     },
+                                     {
+                                         "Name":  "USR - Office Settings",
+                                         "Status":  2,
+                                         "Version":  327719,
+                                         "Changed":  "28.05.2023",
+                                         "Links":  [
+                                                       "alpha.local/Alpha"
+                                                   ]
+                                     }
+                                 ],
+                        "Ous":  [
+                                    {
+                                        "Dn":  "OU=Domain Controllers,DC=alpha,DC=local",
+                                        "Name":  "Domain Controllers",
+                                        "Parent":  "DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  3,
+                                        "G":  0,
+                                        "Gpo":  1,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Alpha",
+                                        "Parent":  "DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  0,
+                                        "G":  0,
+                                        "Gpo":  3,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Admins,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Admins",
+                                        "Parent":  "OU=Alpha,DC=alpha,DC=local",
+                                        "U":  4,
+                                        "C":  0,
+                                        "G":  2,
+                                        "Gpo":  1,
+                                        "Block":  true
+                                    },
+                                    {
+                                        "Dn":  "OU=Service Accounts,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Service Accounts",
+                                        "Parent":  "OU=Alpha,DC=alpha,DC=local",
+                                        "U":  2,
+                                        "C":  0,
+                                        "G":  0,
+                                        "Gpo":  0,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Groups,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Groups",
+                                        "Parent":  "OU=Alpha,DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  0,
+                                        "G":  19,
+                                        "Gpo":  0,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Disabled,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Disabled",
+                                        "Parent":  "OU=Alpha,DC=alpha,DC=local",
+                                        "U":  9,
+                                        "C":  0,
+                                        "G":  0,
+                                        "Gpo":  0,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Old Projects,DC=alpha,DC=local",
+                                        "Name":  "Old Projects",
+                                        "Parent":  "DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  0,
+                                        "G":  0,
+                                        "Gpo":  0,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Archive 2019,OU=Old Projects,DC=alpha,DC=local",
+                                        "Name":  "Archive 2019",
+                                        "Parent":  "OU=Old Projects,DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  0,
+                                        "G":  0,
+                                        "Gpo":  0,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Main",
+                                        "Parent":  "OU=Alpha,DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  0,
+                                        "G":  0,
+                                        "Gpo":  0,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Users,OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Users",
+                                        "Parent":  "OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "U":  70,
+                                        "C":  0,
+                                        "G":  0,
+                                        "Gpo":  1,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Computers,OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Computers",
+                                        "Parent":  "OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  48,
+                                        "G":  0,
+                                        "Gpo":  3,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Servers,OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Servers",
+                                        "Parent":  "OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  3,
+                                        "G":  0,
+                                        "Gpo":  1,
+                                        "Block":  true
+                                    },
+                                    {
+                                        "Dn":  "OU=SQL,OU=Servers,OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "SQL",
+                                        "Parent":  "OU=Servers,OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  3,
+                                        "G":  0,
+                                        "Gpo":  1,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=RDS,OU=Servers,OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "RDS",
+                                        "Parent":  "OU=Servers,OU=Main,OU=Alpha,DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  3,
+                                        "G":  0,
+                                        "Gpo":  1,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Branch,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Branch",
+                                        "Parent":  "OU=Alpha,DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  0,
+                                        "G":  0,
+                                        "Gpo":  0,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Users,OU=Branch,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Users",
+                                        "Parent":  "OU=Branch,OU=Alpha,DC=alpha,DC=local",
+                                        "U":  70,
+                                        "C":  0,
+                                        "G":  0,
+                                        "Gpo":  1,
+                                        "Block":  false
+                                    },
+                                    {
+                                        "Dn":  "OU=Computers,OU=Branch,OU=Alpha,DC=alpha,DC=local",
+                                        "Name":  "Computers",
+                                        "Parent":  "OU=Branch,OU=Alpha,DC=alpha,DC=local",
+                                        "U":  0,
+                                        "C":  50,
+                                        "G":  0,
+                                        "Gpo":  3,
+                                        "Block":  false
+                                    }
+                                ],
+                        "InUsers":  1,
+                        "InComps":  2,
+                        "InUNames":  [
+                                         "ALPHA\\elena.bauer"
+                                     ],
+                        "InCNames":  [
+                                         "ALPHA\\AL-WS0050",
+                                         "ALPHA\\AL-WS0089"
+                                     ],
+                        "MinLen":  12,
+                        "Lockout":  10,
+                        "Krbtgt":  200,
+                        "Maq":  10
+                    }
+                ],
+    "DCs":  [
+                {
+                    "Name":  "al-dc01.alpha.local",
+                    "Short":  "AL-DC01",
+                    "Domain":  "alpha.local",
+                    "Site":  "Main",
+                    "OS":  "Windows Server 2022",
+                    "IP":  "10.1.0.10",
+                    "GC":  true,
+                    "RODC":  false
+                },
+                {
+                    "Name":  "al-dc02.alpha.local",
+                    "Short":  "AL-DC02",
+                    "Domain":  "alpha.local",
+                    "Site":  "Main",
+                    "OS":  "Windows Server 2019",
+                    "IP":  "10.1.0.11",
+                    "GC":  true,
+                    "RODC":  false
+                },
+                {
+                    "Name":  "al-dc03.alpha.local",
+                    "Short":  "AL-DC03",
+                    "Domain":  "alpha.local",
+                    "Site":  "Branch",
+                    "OS":  "Windows Server 2025",
+                    "IP":  "10.2.0.12",
+                    "GC":  true,
+                    "RODC":  false
+                }
+            ],
+    "Trusts":  [
+
+               ],
+    "Priv":  [
+                 {
+                     "Group":  "Administrators",
+                     "Domain":  "ALPHA",
+                     "Count":  4,
+                     "Members":  [
+                                     "ALPHA\\adm.ivanov · через ALPHA\\Enterprise Admins",
+                                     "ALPHA\\adm.lee · через ALPHA\\GRP-Helpdesk-Admins",
+                                     "ALPHA\\adm.old · отключена · через ALPHA\\Domain Admins",
+                                     "ALPHA\\Administrator"
+                                 ]
+                 },
+                 {
+                     "Group":  "Domain Admins",
+                     "Domain":  "ALPHA",
+                     "Count":  4,
+                     "Members":  [
+                                     "ALPHA\\adm.ivanov · через ALPHA\\GRP-Tier0-Admins",
+                                     "ALPHA\\adm.lee · через ALPHA\\GRP-Helpdesk-Admins",
+                                     "ALPHA\\adm.old · отключена",
+                                     "ALPHA\\Administrator"
+                                 ]
+                 },
+                 {
+                     "Group":  "Enterprise Admins",
+                     "Domain":  "ALPHA",
+                     "Count":  2,
+                     "Members":  [
+                                     "ALPHA\\adm.ivanov",
+                                     "ALPHA\\Administrator"
+                                 ]
+                 },
+                 {
+                     "Group":  "Schema Admins",
+                     "Domain":  "ALPHA",
+                     "Count":  0,
+                     "Members":  [
+
+                                 ]
+                 },
+                 {
+                     "Group":  "Account Operators",
+                     "Domain":  "ALPHA",
+                     "Count":  0,
+                     "Members":  [
+
+                                 ]
+                 },
+                 {
+                     "Group":  "Server Operators",
+                     "Domain":  "ALPHA",
+                     "Count":  0,
+                     "Members":  [
+
+                                 ]
+                 },
+                 {
+                     "Group":  "Backup Operators",
+                     "Domain":  "ALPHA",
+                     "Count":  1,
+                     "Members":  [
+                                     "ALPHA\\svc.backup"
+                                 ]
+                 },
+                 {
+                     "Group":  "Print Operators",
+                     "Domain":  "ALPHA",
+                     "Count":  1,
+                     "Members":  [
+                                     "NT AUTHORITY\\Authenticated Users · встроенный субъект"
+                                 ]
+                 }
+             ],
+    "Sites":  [
+                  {
+                      "Name":  "Main",
+                      "DCs":  [
+                                  "AL-DC01",
+                                  "AL-DC02"
+                              ],
+                      "Subnets":  [
+                                      "10.1.0.0/24",
+                                      "10.1.1.0/24"
+                                  ]
+                  },
+                  {
+                      "Name":  "Branch",
+                      "DCs":  [
+                                  "AL-DC03"
+                              ],
+                      "Subnets":  [
+                                      "10.2.0.0/24"
+                                  ]
+                  }
+              ],
+    "Subnets":  [
+                    {
+                        "Name":  "10.1.0.0/24",
+                        "Site":  "Main"
+                    },
+                    {
+                        "Name":  "10.1.1.0/24",
+                        "Site":  "Main"
+                    },
+                    {
+                        "Name":  "10.2.0.0/24",
+                        "Site":  "Branch"
+                    }
+                ],
+    "Links":  [
+                  {
+                      "Name":  "Main-Branch",
+                      "Cost":  100,
+                      "Freq":  180,
+                      "Sites":  [
+                                    "Main",
+                                    "Branch"
+                                ]
+                  }
+              ],
+    "Conns":  [
+                  {
+                      "From":  "al-dc01.alpha.local",
+                      "To":  "al-dc02.alpha.local"
+                  },
+                  {
+                      "From":  "al-dc02.alpha.local",
+                      "To":  "al-dc01.alpha.local"
+                  },
+                  {
+                      "From":  "al-dc02.alpha.local",
+                      "To":  "al-dc01.alpha.local"
+                  },
+                  {
+                      "From":  "al-dc01.alpha.local",
+                      "To":  "al-dc03.alpha.local"
+                  },
+                  {
+                      "From":  "al-dc03.alpha.local",
+                      "To":  "al-dc01.alpha.local"
+                  }
+              ],
+    "Partitions":  [
+                       {
+                           "Name":  "DomainDnsZones.alpha.local",
+                           "Replicas":  [
+                                            "al-dc01.alpha.local",
+                                            "al-dc02.alpha.local",
+                                            "al-dc03.alpha.local"
+                                        ]
+                       },
+                       {
+                           "Name":  "ForestDnsZones.alpha.local",
+                           "Replicas":  [
+                                            "al-dc01.alpha.local",
+                                            "al-dc02.alpha.local",
+                                            "al-dc03.alpha.local"
+                                        ]
+                       }
+                   ],
+    "Fail":  {
+
+             },
+    "Skipped":  [
+
+                ],
+    "Down":  [
+
+             ],
+    "NoRepl":  [
+
+               ],
+    "Ca":  [
+               {
+                   "Name":  "ALPHA-CA",
+                   "Host":  "ca01.alpha.local",
+                   "Kind":  "issuing",
+                   "Subject":  "CN=ALPHA-CA",
+                   "Issuer":  "CN=ALPHA-CA",
+                   "Thumb":  "DD33528C5CE2E68DF5A41D76E78D7A64B9B13229",
+                   "NotAfter":  "14.10.2033",
+                   "Days":  2500,
+                   "Templates":  4,
+                   "TplNames":  [
+                                    "DomainController",
+                                    "Machine",
+                                    "User",
+                                    "WebServer"
+                                ]
+               }
+           ],
+    "Templates":  15,
+    "Exchange":  null,
+    "Sccm":  [
+
+             ],
+    "Dhcp":  [
+                 "al-dc01.alpha.local"
+             ],
+    "Lists":  {
+                  "UsersDisabled":  [
+                                        "ALPHA\\Guest",
+                                        "ALPHA\\krbtgt",
+                                        "ALPHA\\sofia.abe",
+                                        "ALPHA\\mei.sokolov",
+                                        "ALPHA\\zoe.lee",
+                                        "ALPHA\\jin.dubois",
+                                        "ALPHA\\igor.orlov3",
+                                        "ALPHA\\maria.yamada",
+                                        "ALPHA\\elena.nakamura",
+                                        "ALPHA\\daria.kim",
+                                        "ALPHA\\anna.kato2",
+                                        "ALPHA\\vera.muller",
+                                        "ALPHA\\irina.costa",
+                                        "ALPHA\\james.chen",
+                                        "ALPHA\\adm.old"
+                                    ],
+                  "CompsStale":  [
+                                     "ALPHA\\AL-WS0011 (22.07.2026)",
+                                     "ALPHA\\AL-WS0045 (23.06.2026)",
+                                     "ALPHA\\AL-WS0057 (31.01.2025)",
+                                     "ALPHA\\AL-WS0069 (29.01.2025)",
+                                     "ALPHA\\AL-WS0071 (26.02.2026)",
+                                     "ALPHA\\AL-WS0084 (30.04.2026)",
+                                     "ALPHA\\AL-WS0086 (30.07.2026)",
+                                     "ALPHA\\AL-WS0088 (02.01.2026)",
+                                     "ALPHA\\AL-WS0110 (31.07.2025)"
+                                 ],
+                  "UsersNoExpire":  [
+                                        "ALPHA\\Administrator",
+                                        "ALPHA\\lena.abe",
+                                        "ALPHA\\lena.dubois",
+                                        "ALPHA\\svc.backup",
+                                        "ALPHA\\svc.sql"
+                                    ],
+                  "CompsDisabled":  [
+                                        "ALPHA\\AL-WS0023",
+                                        "ALPHA\\AL-WS0034",
+                                        "ALPHA\\AL-WS0036",
+                                        "ALPHA\\AL-WS0054",
+                                        "ALPHA\\AL-WS0059",
+                                        "ALPHA\\AL-WS0070",
+                                        "ALPHA\\AL-WS0082",
+                                        "ALPHA\\AL-WS0102"
+                                    ],
+                  "UsersStale":  [
+                                     "ALPHA\\peter.garcia (21.12.2024)",
+                                     "ALPHA\\chen.zhang (20.12.2025)",
+                                     "ALPHA\\yuri.tanaka (13.04.2026)",
+                                     "ALPHA\\elena.sato (28.03.2025)",
+                                     "ALPHA\\julia.morozov (05.09.2026)",
+                                     "ALPHA\\jin.fischer (21.07.2025)",
+                                     "ALPHA\\vera.bauer (09.10.2024)",
+                                     "ALPHA\\nikita.park (входа не было)",
+                                     "ALPHA\\jin.novak (15.06.2026)",
+                                     "ALPHA\\anna.morozov (19.05.2026)",
+                                     "ALPHA\\mei.chen (11.12.2024)",
+                                     "ALPHA\\wei.fischer (входа не было)",
+                                     "ALPHA\\lena.dubois (28.09.2024)",
+                                     "ALPHA\\boris.weber (19.06.2026)",
+                                     "ALPHA\\nikita.wong (05.04.2025)"
+                                 ]
+              },
+    "OsHosts":  {
+                    "Windows 11 24H2":  [
+                                            "ALPHA\\AL-WS0013",
+                                            "ALPHA\\AL-WS0016",
+                                            "ALPHA\\AL-WS0017",
+                                            "ALPHA\\AL-WS0019",
+                                            "ALPHA\\AL-WS0020",
+                                            "ALPHA\\AL-WS0021",
+                                            "ALPHA\\AL-WS0026",
+                                            "ALPHA\\AL-WS0030",
+                                            "ALPHA\\AL-WS0032",
+                                            "ALPHA\\AL-WS0035",
+                                            "ALPHA\\AL-WS0037",
+                                            "ALPHA\\AL-WS0038",
+                                            "ALPHA\\AL-WS0039",
+                                            "ALPHA\\AL-WS0041",
+                                            "ALPHA\\AL-WS0045",
+                                            "ALPHA\\AL-WS0047",
+                                            "ALPHA\\AL-WS0049",
+                                            "ALPHA\\AL-WS0050",
+                                            "ALPHA\\AL-WS0051",
+                                            "ALPHA\\AL-WS0053",
+                                            "ALPHA\\AL-WS0056",
+                                            "ALPHA\\AL-WS0057",
+                                            "ALPHA\\AL-WS0060",
+                                            "ALPHA\\AL-WS0065",
+                                            "ALPHA\\AL-WS0066",
+                                            "ALPHA\\AL-WS0067",
+                                            "ALPHA\\AL-WS0068",
+                                            "ALPHA\\AL-WS0071",
+                                            "ALPHA\\AL-WS0072",
+                                            "ALPHA\\AL-WS0074",
+                                            "ALPHA\\AL-WS0075",
+                                            "ALPHA\\AL-WS0077",
+                                            "ALPHA\\AL-WS0079",
+                                            "ALPHA\\AL-WS0080",
+                                            "ALPHA\\AL-WS0083",
+                                            "ALPHA\\AL-WS0085",
+                                            "ALPHA\\AL-WS0086",
+                                            "ALPHA\\AL-WS0087",
+                                            "ALPHA\\AL-WS0089",
+                                            "ALPHA\\AL-WS0090",
+                                            "ALPHA\\AL-WS0093",
+                                            "ALPHA\\AL-WS0097",
+                                            "ALPHA\\AL-WS0098",
+                                            "ALPHA\\AL-WS0099",
+                                            "ALPHA\\AL-WS0100",
+                                            "ALPHA\\AL-WS0101",
+                                            "ALPHA\\AL-WS0104",
+                                            "ALPHA\\AL-WS0105",
+                                            "ALPHA\\AL-WS0108",
+                                            "ALPHA\\AL-WS0109"
+                                        ],
+                    "Windows 10 22H2":  [
+                                            "ALPHA\\AL-WS0010",
+                                            "ALPHA\\AL-WS0014",
+                                            "ALPHA\\AL-WS0015",
+                                            "ALPHA\\AL-WS0018",
+                                            "ALPHA\\AL-WS0025",
+                                            "ALPHA\\AL-WS0028",
+                                            "ALPHA\\AL-WS0029",
+                                            "ALPHA\\AL-WS0033",
+                                            "ALPHA\\AL-WS0040",
+                                            "ALPHA\\AL-WS0042",
+                                            "ALPHA\\AL-WS0044",
+                                            "ALPHA\\AL-WS0048",
+                                            "ALPHA\\AL-WS0052",
+                                            "ALPHA\\AL-WS0061",
+                                            "ALPHA\\AL-WS0064",
+                                            "ALPHA\\AL-WS0073",
+                                            "ALPHA\\AL-WS0078",
+                                            "ALPHA\\AL-WS0081",
+                                            "ALPHA\\AL-WS0084",
+                                            "ALPHA\\AL-WS0091",
+                                            "ALPHA\\AL-WS0106",
+                                            "ALPHA\\AL-WS0107",
+                                            "ALPHA\\AL-WS0110"
+                                        ],
+                    "Windows Server 2012 R2":  [
+                                                   "ALPHA\\AL-SRV002",
+                                                   "ALPHA\\AL-SRV004"
+                                               ],
+                    "Windows Server 2019":  [
+                                                "ALPHA\\AL-DC02",
+                                                "ALPHA\\AL-SRV003",
+                                                "ALPHA\\AL-SRV008",
+                                                "ALPHA\\AL-SRV009"
+                                            ],
+                    "Windows Server 2022":  [
+                                                "ALPHA\\AL-DC01",
+                                                "ALPHA\\AL-SRV005",
+                                                "ALPHA\\AL-SRV007"
+                                            ],
+                    "Mac OS X":  [
+                                     "ALPHA\\AL-WS0024",
+                                     "ALPHA\\AL-WS0031",
+                                     "ALPHA\\AL-WS0043",
+                                     "ALPHA\\AL-WS0046",
+                                     "ALPHA\\AL-WS0062",
+                                     "ALPHA\\AL-WS0069",
+                                     "ALPHA\\AL-WS0088"
+                                 ],
+                    "Windows 10 LTSC 1809":  [
+                                                 "ALPHA\\AL-WS0027",
+                                                 "ALPHA\\AL-WS0092"
+                                             ],
+                    "Windows 11 23H2":  [
+                                            "ALPHA\\AL-WS0011",
+                                            "ALPHA\\AL-WS0012",
+                                            "ALPHA\\AL-WS0022",
+                                            "ALPHA\\AL-WS0055",
+                                            "ALPHA\\AL-WS0058",
+                                            "ALPHA\\AL-WS0063",
+                                            "ALPHA\\AL-WS0076",
+                                            "ALPHA\\AL-WS0094",
+                                            "ALPHA\\AL-WS0095",
+                                            "ALPHA\\AL-WS0096",
+                                            "ALPHA\\AL-WS0103"
+                                        ],
+                    "Windows Server 2025":  [
+                                                "ALPHA\\AL-DC03",
+                                                "ALPHA\\AL-SRV001",
+                                                "ALPHA\\AL-SRV006"
+                                            ]
+                }
+}
