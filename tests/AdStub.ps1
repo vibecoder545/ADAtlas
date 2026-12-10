@@ -66,7 +66,7 @@ $StubProfiles =
             @('RU-Ekaterinburg', 'RU-Moscow', 1), @('RU-Novosibirsk', 'RU-Moscow', 1), @('RU-Kazan', 'RU-Moscow', 1),
             @('AS-Tokyo', 'SG-HQ', 3), @('AS-Seoul', 'AS-Tokyo', 1), @('AS-Bangkok', 'AS-Tokyo', 2),
             @('AS-Jakarta', 'AS-Tokyo', 1), @('AS-Manila', 'AS-Tokyo', 1), @('AS-Hanoi', 'AS-Tokyo', 1),
-            @('AS-KualaLumpur', 'AS-Tokyo', 1), @('DR-Singapore', 'SG-HQ', 1), @('LAB-Test', '', 0)
+            @('AS-KualaLumpur', 'AS-Tokyo', 1), @('DR-Singapore', 'SG-HQ', 1), @('Default-First-Site-Name', '', 0)
         )
         ExtraLinks  = @(, @('EU-Frankfurt', 'RU-Moscow', 200, 60))
         MultiLinks  = @(, @('ASEAN-Ring', 'AS-Bangkok', 'AS-Hanoi', 'AS-KualaLumpur'))

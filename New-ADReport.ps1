@@ -1506,12 +1506,16 @@ function Get-SiteTree
 function New-SitesSvg
 {
     param($Snap)
-    $boxW = 170
     $boxH = 46
     $kx   = 1.6
     $ring = 130
     $sites = @($Snap.Sites | Sort-Object -Property Name)
     if (-not $sites.Count) { return }
+
+    # Ширина блока — по самому длинному имени сайта (8 px на знак жирного заголовка), но не шире 360 px
+    $longest = ($sites | ForEach-Object { "$($_.Name)".Length } | Measure-Object -Maximum).Maximum
+    $boxW = [int][math]::Min(360, [math]::Max(170, 8 * $longest + 28))
+    $nameMax = [int](($boxW - 28) / 8)
 
     $tree = Get-SiteTree $Snap
     $adj = $tree.Adj
@@ -1672,7 +1676,7 @@ function New-SitesSvg
         $dcList = if ($n) { $s.DCs -join ', ' } else { 'нет' }
         $netList = if ($nets.Count) { $nets -join ', ' } else { 'нет' }
         $tip = "{0}`nDC: {1}`nПодсети: {2}" -f $s.Name, $dcList, $netList
-        New-SvgBox $pos[$s.Name][0] $pos[$s.Name][1] $boxW $boxH @((Get-Short $s.Name 22), $info) $cls $tip
+        New-SvgBox $pos[$s.Name][0] $pos[$s.Name][1] $boxW $boxH @((Get-Short $s.Name $nameMax), $info) $cls $tip
     }
 
     $linkText = 'связь сайтов'
@@ -1736,7 +1740,10 @@ function New-ReplSvg
         $n = if ($bySite.ContainsKey($Name)) { $bySite[$Name].Count } else { 0 }
         $cols = [math]::Max(1, [math]::Min($n, $MaxCols))
         $rows = [math]::Max(1, [math]::Ceiling($n / $cols))
-        @($cols, [int]($cols * $boxW + ($cols - 1) * $gap + 2 * $pad), [int]($head + $rows * $boxH + ($rows - 1) * $gap + $pad))
+
+        # Рамка не уже подписи «сайт · DC: n»: 7 px на знак и поля
+        $w = [math]::Max($cols * $boxW + ($cols - 1) * $gap + 2 * $pad, 7 * ('{0} · DC: {1}' -f $Name, $n).Length + 30)
+        @($cols, [int]$w, [int]($head + $rows * $boxH + ($rows - 1) * $gap + $pad))
     }
 
     $pos = @{}

@@ -189,6 +189,9 @@ Invoke-Check 'Холдинг: отчёт' `
     Assert-True ($html -match '<p class="hint">') 'Нет подсказки управления'
     Assert-True ($html -match '<button class="lgh"') 'Обозначения нельзя свернуть'
 
+    # Длинное имя сайта, оставшееся с установки леса, помещается в блок целиком
+    Assert-True ($html -match 'class="h">Default-First-Site-Name</text>') 'Имя сайта Default-First-Site-Name обрезано на схеме'
+
     # Прокручиваемая таблица: правило без верхнего отступа должно идти после общего правила карточек, иначе
     # отступ вернётся и строки будут видны над прилипшим заголовком
     $cardRule = $html.LastIndexOf('.card { ')
