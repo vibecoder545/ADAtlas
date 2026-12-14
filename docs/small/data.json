@@ -59,7 +59,7 @@
                                          "Name":  "CMP - BitLocker",
                                          "Status":  1,
                                          "Version":  262177,
-                                         "Changed":  "23.08.2026",
+                                         "Changed":  "27.08.2026",
                                          "Links":  [
                                                        "alpha.local/Alpha/Branch/Computers",
                                                        "alpha.local/Alpha/Main/Computers · ссылка отключена"
@@ -69,7 +69,7 @@
                                          "Name":  "CMP - LAPS",
                                          "Status":  1,
                                          "Version":  131075,
-                                         "Changed":  "20.04.2026",
+                                         "Changed":  "24.04.2026",
                                          "Links":  [
                                                        "alpha.local/Alpha"
                                                    ]
@@ -78,7 +78,7 @@
                                          "Name":  "CMP - RDS Session Limits",
                                          "Status":  0,
                                          "Version":  34,
-                                         "Changed":  "22.11.2024",
+                                         "Changed":  "26.11.2024",
                                          "Links":  [
                                                        "alpha.local/Alpha/Main/Servers/RDS"
                                                    ]
@@ -87,7 +87,7 @@
                                          "Name":  "CMP - SQL Hardening",
                                          "Status":  1,
                                          "Version":  327683,
-                                         "Changed":  "13.12.2025",
+                                         "Changed":  "17.12.2025",
                                          "Links":  [
                                                        "alpha.local/Alpha/Main/Servers/SQL"
                                                    ]
@@ -96,7 +96,7 @@
                                          "Name":  "CMP - Windows Update Ring 1",
                                          "Status":  1,
                                          "Version":  589853,
-                                         "Changed":  "07.07.2025",
+                                         "Changed":  "11.07.2025",
                                          "Links":  [
                                                        "alpha.local/Alpha/Main/Computers"
                                                    ]
@@ -105,7 +105,7 @@
                                          "Name":  "CMP - Windows Update Ring 2",
                                          "Status":  1,
                                          "Version":  327710,
-                                         "Changed":  "14.04.2026",
+                                         "Changed":  "18.04.2026",
                                          "Links":  [
                                                        "alpha.local/Alpha/Branch/Computers"
                                                    ]
@@ -114,7 +114,7 @@
                                          "Name":  "Default Domain Controllers Policy",
                                          "Status":  1,
                                          "Version":  393254,
-                                         "Changed":  "02.07.2023",
+                                         "Changed":  "06.07.2023",
                                          "Links":  [
                                                        "alpha.local/Domain Controllers"
                                                    ]
@@ -123,7 +123,7 @@
                                          "Name":  "Default Domain Policy",
                                          "Status":  0,
                                          "Version":  655384,
-                                         "Changed":  "12.09.2025",
+                                         "Changed":  "16.09.2025",
                                          "Links":  [
                                                        "alpha.local"
                                                    ]
@@ -132,7 +132,7 @@
                                          "Name":  "OLD - IE11 Settings",
                                          "Status":  0,
                                          "Version":  458753,
-                                         "Changed":  "30.09.2026",
+                                         "Changed":  "04.10.2026",
                                          "Links":  [
 
                                                    ]
@@ -141,7 +141,7 @@
                                          "Name":  "OLD - Proxy Settings 2018",
                                          "Status":  0,
                                          "Version":  393249,
-                                         "Changed":  "19.07.2026",
+                                         "Changed":  "23.07.2026",
                                          "Links":  [
 
                                                    ]
@@ -150,7 +150,7 @@
                                          "Name":  "SEC - Admin Restrictions",
                                          "Status":  0,
                                          "Version":  65566,
-                                         "Changed":  "05.01.2026",
+                                         "Changed":  "09.01.2026",
                                          "Links":  [
                                                        "alpha.local/Alpha/Admins · принудительно"
                                                    ]
@@ -159,7 +159,7 @@
                                          "Name":  "SEC - Server Baseline",
                                          "Status":  1,
                                          "Version":  196633,
-                                         "Changed":  "19.12.2022",
+                                         "Changed":  "23.12.2022",
                                          "Links":  [
                                                        "alpha.local/Alpha/Main/Servers"
                                                    ]
@@ -168,7 +168,7 @@
                                          "Name":  "SEC - Workstation Baseline",
                                          "Status":  1,
                                          "Version":  327714,
-                                         "Changed":  "08.03.2025",
+                                         "Changed":  "12.03.2025",
                                          "Links":  [
                                                        "alpha.local/Alpha/Branch/Computers",
                                                        "alpha.local/Alpha/Main/Computers"
@@ -178,7 +178,7 @@
                                          "Name":  "TMP - Pilot Edge Policy",
                                          "Status":  3,
                                          "Version":  0,
-                                         "Changed":  "25.11.2023",
+                                         "Changed":  "29.11.2023",
                                          "Links":  [
 
                                                    ]
@@ -187,7 +187,7 @@
                                          "Name":  "USR - Desktop Wallpaper",
                                          "Status":  2,
                                          "Version":  655374,
-                                         "Changed":  "14.12.2022",
+                                         "Changed":  "18.12.2022",
                                          "Links":  [
                                                        "alpha.local/Alpha"
                                                    ]
@@ -196,7 +196,7 @@
                                          "Name":  "USR - Drive Mapping",
                                          "Status":  2,
                                          "Version":  655385,
-                                         "Changed":  "25.02.2023",
+                                         "Changed":  "01.03.2023",
                                          "Links":  [
                                                        "alpha.local/Alpha/Branch/Users",
                                                        "alpha.local/Alpha/Main/Users"
@@ -206,7 +206,7 @@
                                          "Name":  "USR - Office Settings",
                                          "Status":  2,
                                          "Version":  327719,
-                                         "Changed":  "28.05.2023",
+                                         "Changed":  "01.06.2023",
                                          "Links":  [
                                                        "alpha.local/Alpha"
                                                    ]
@@ -613,8 +613,8 @@
                    "Kind":  "issuing",
                    "Subject":  "CN=ALPHA-CA",
                    "Issuer":  "CN=ALPHA-CA",
-                   "Thumb":  "D14E808620D06FCAB37AE4F0A2138C3C94EC5BA9",
-                   "NotAfter":  "14.10.2033",
+                   "Thumb":  "C117DBD04C7F8FBFBEFF5E12F1619CC06E24B501",
+                   "NotAfter":  "18.10.2033",
                    "Days":  2500,
                    "Templates":  4,
                    "TplNames":  [
@@ -652,15 +652,15 @@
                                         "ALPHA\\adm.old"
                                     ],
                   "CompsStale":  [
-                                     "ALPHA\\AL-WS0011 (22.07.2026)",
-                                     "ALPHA\\AL-WS0045 (23.06.2026)",
-                                     "ALPHA\\AL-WS0057 (31.01.2025)",
-                                     "ALPHA\\AL-WS0069 (29.01.2025)",
-                                     "ALPHA\\AL-WS0071 (26.02.2026)",
-                                     "ALPHA\\AL-WS0084 (30.04.2026)",
-                                     "ALPHA\\AL-WS0086 (30.07.2026)",
-                                     "ALPHA\\AL-WS0088 (02.01.2026)",
-                                     "ALPHA\\AL-WS0110 (31.07.2025)"
+                                     "ALPHA\\AL-WS0011 (26.07.2026)",
+                                     "ALPHA\\AL-WS0045 (27.06.2026)",
+                                     "ALPHA\\AL-WS0057 (04.02.2025)",
+                                     "ALPHA\\AL-WS0069 (02.02.2025)",
+                                     "ALPHA\\AL-WS0071 (02.03.2026)",
+                                     "ALPHA\\AL-WS0084 (04.05.2026)",
+                                     "ALPHA\\AL-WS0086 (03.08.2026)",
+                                     "ALPHA\\AL-WS0088 (06.01.2026)",
+                                     "ALPHA\\AL-WS0110 (04.08.2025)"
                                  ],
                   "UsersNoExpire":  [
                                         "ALPHA\\Administrator",
@@ -680,21 +680,21 @@
                                         "ALPHA\\AL-WS0102"
                                     ],
                   "UsersStale":  [
-                                     "ALPHA\\peter.garcia (21.12.2024)",
-                                     "ALPHA\\chen.zhang (20.12.2025)",
-                                     "ALPHA\\yuri.tanaka (13.04.2026)",
-                                     "ALPHA\\elena.sato (28.03.2025)",
-                                     "ALPHA\\julia.morozov (05.09.2026)",
-                                     "ALPHA\\jin.fischer (21.07.2025)",
-                                     "ALPHA\\vera.bauer (09.10.2024)",
+                                     "ALPHA\\peter.garcia (25.12.2024)",
+                                     "ALPHA\\chen.zhang (24.12.2025)",
+                                     "ALPHA\\yuri.tanaka (17.04.2026)",
+                                     "ALPHA\\elena.sato (01.04.2025)",
+                                     "ALPHA\\julia.morozov (09.09.2026)",
+                                     "ALPHA\\jin.fischer (25.07.2025)",
+                                     "ALPHA\\vera.bauer (13.10.2024)",
                                      "ALPHA\\nikita.park (входа не было)",
-                                     "ALPHA\\jin.novak (15.06.2026)",
-                                     "ALPHA\\anna.morozov (19.05.2026)",
-                                     "ALPHA\\mei.chen (11.12.2024)",
+                                     "ALPHA\\jin.novak (19.06.2026)",
+                                     "ALPHA\\anna.morozov (23.05.2026)",
+                                     "ALPHA\\mei.chen (15.12.2024)",
                                      "ALPHA\\wei.fischer (входа не было)",
-                                     "ALPHA\\lena.dubois (28.09.2024)",
-                                     "ALPHA\\boris.weber (19.06.2026)",
-                                     "ALPHA\\nikita.wong (05.04.2025)"
+                                     "ALPHA\\lena.dubois (02.10.2024)",
+                                     "ALPHA\\boris.weber (23.06.2026)",
+                                     "ALPHA\\nikita.wong (09.04.2025)"
                                  ]
               },
     "OsHosts":  {

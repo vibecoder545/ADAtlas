@@ -2,15 +2,17 @@
     .SYNOPSIS
         ADAtlas — атлас леса Active Directory: схемы, опись и замечания одной HTML-страницей
     .DESCRIPTION
-        Только читает AD через модуль ActiveDirectory (RSAT), ничего не устанавливает и не меняет.
+        Только читает AD через ADSI: LDAP (порт 389, запасной 636) и RPC для состояния репликации. Модуль
+        ActiveDirectory (RSAT) не нужен, скрипт ничего не устанавливает и не меняет.
         Собирает домены, доверия, сайты, подсети, репликацию, OU, учётные записи, GPO, PKI, Exchange, SCCM и DHCP
         и строит одну страницу со схемами и списком замечаний. Исходные данные сохраняются рядом в data.json.
 
         Перед сбором скрипт показывает домены леса и доверенных лесов и предлагает выбрать, что сканировать.
 
-        -Target      контроллер домена, с которого читается лес; по умолчанию PDC текущего домена
+        -Target      контроллер домена, с которого читается лес; по умолчанию PDC домена компьютера,
+                     а вне домена — DC, найденный через DNS по -Domain или DNS-суффиксам компьютера
         -Domain      что сканировать без вопроса: имя домена (FQDN) или * для всех доменов леса
-        -Credential  учётная запись для чтения AD, если текущей не хватает прав
+        -Credential  учётная запись для чтения AD; без неё при отказе в доступе скрипт спросит её сам
         -OutDir      папка для отчётов; по умолчанию Reports рядом со скриптом
     .NOTES
     ===========================================================================
@@ -18,7 +20,7 @@
         Автор:          Vibe Coder
         Организация:
         Изменен:        14.12.2026
-        Версия:         1.4.1
+        Версия:         2.0.0
     ===========================================================================
 #>
 
@@ -41,6 +43,23 @@ $ErrorActionPreference = 'Stop'
 $StaleDays  = 90
 $CaDays     = 180
 $KrbtgtDays = 180
+
+# Уровни леса и домена по msDS-Behavior-Version: из них имена режимов вида Windows2016Forest
+$LdapLevels = @{ 0='2000'; 1='2003Interim'; 2='2003'; 3='2008'; 4='2008R2'; 5='2012'; 6='2012R2'; 7='2016'; 10='2025' }
+
+# Сколько ждать ответа порта, мс, и уже проверенные пары «сервер:порт»: без этого недоступный сервер
+# держал бы каждый запрос до полного таймаута LDAP или RPC
+$PortWaitMs = 2000
+$PortState  = @{}
+
+# NetBIOS-имена доменов по DNS-имени: для имён учёток вида ДОМЕН\логин
+$NetBiosOf = @{}
+
+# Конкретный DC для имени домена: привязка к имени домена с компьютера вне домена отвергает явные учётные данные
+$LdapHostOf = @{}
+
+# Учётные данные, введённые за этот запуск: пробуются для других лесов, прежде чем спрашивать снова
+$KnownCred = [System.Collections.Generic.List[hashtable]]::new()
 
 # Сколько значений показывать в раскрывающемся списке; полный список остаётся в data.json
 $ListLimit = 1000
@@ -345,8 +364,18 @@ function Get-CaInfo
     param($Entry, [string]$Kind)
 
     # После продления CA в атрибуте лежат и старые сертификаты, в любом порядке: берётся самый свежий
+    # Один сертификат LDAP отдаёт массивом байт, несколько — списком таких массивов
+    $raws = [System.Collections.Generic.List[byte[]]]::new()
+    if ($Entry.cACertificate -is [byte[]])
+    {
+        $raws.Add($Entry.cACertificate)
+    }
+    else
+    {
+        foreach ($raw in @($Entry.cACertificate | Where-Object { $_ })) { $raws.Add([byte[]]$raw) }
+    }
     $certs =
-    foreach ($raw in @($Entry.cACertificate | Where-Object { $_ }))
+    foreach ($raw in $raws)
     {
         [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$raw)
     }
@@ -426,8 +455,39 @@ function Get-DisabledMark
     if ($uac -and ([int]$uac.Value -band 2)) { ' · отключена' } else { '' }
 }
 
-# Функция раскрывает участников группы по атрибуту member, без Get-ADGroupMember: он падает на участниках
-# из других лесов. Вложенные группы обходятся, объекты других доменов леса читаются с их домена,
+# Функция возвращает NetBIOS-имя домена по DNS-имени; имена всех доменов его леса читаются разом и запоминаются
+function Get-NetBiosName
+{
+    param([string]$Domain, [hashtable]$Cred)
+    $key = $Domain.ToLower()
+    if (-not $NetBiosOf.ContainsKey($key))
+    {
+        $NetBiosOf[$key] = ''
+        try
+        {
+            foreach ($ref in (Get-LdapForest $Domain $Cred).Refs)
+            {
+                $NetBiosOf["$($ref.dnsRoot)".ToLower()] = [string]$ref.nETBIOSName
+            }
+        }
+        catch { }
+    }
+    $NetBiosOf[$key]
+}
+
+# Функция возвращает имя учётки вида ДОМЕН\логин. msDS-PrincipalName — вычисляемый атрибут, при поиске
+# по домену AD его может не вернуть: тогда имя собирается из NetBIOS-имени домена и sAMAccountName
+function Get-PrincipalName
+{
+    param($Object, [hashtable]$Cred)
+    $p = $Object.PSObject.Properties
+    if ($p['msDS-PrincipalName'] -and $Object.'msDS-PrincipalName') { return [string]$Object.'msDS-PrincipalName' }
+    $netBios = Get-NetBiosName (Get-DnDomain $Object.DistinguishedName) $Cred
+    if ($p['sAMAccountName'] -and $Object.sAMAccountName -and $netBios) { return '{0}\{1}' -f $netBios, $Object.sAMAccountName }
+    Get-Rdn $Object.DistinguishedName
+}
+
+# Функция раскрывает участников группы по атрибуту member. Вложенные группы обходятся, объекты других доменов леса читаются с их домена,
 # ForeignSecurityPrincipals переводятся из SID в имя через доверие. Учётки, у которых группа основная
 # (primaryGroupID), в атрибуте member не видны и ищутся отдельно. Отключённая учётка помечается « · отключена»
 function Get-GroupMemberList
@@ -450,7 +510,7 @@ function Get-GroupMemberList
         # Корневую группу не прочитать — ошибка уходит наверх; вложенную — она остаётся строкой списка
         try
         {
-            $group = Get-ADObject -Server $domain @Cred -Identity $dn -Properties member, objectSid
+            $group = Get-DirObject -Server $domain -Cred $Cred -Dn $dn -Props member, objectSid
         }
         catch
         {
@@ -465,8 +525,8 @@ function Get-GroupMemberList
             $rid = $sidText -replace '^.+-'
             try
             {
-                $props = 'msDS-PrincipalName', 'userAccountControl'
-                $primary = @(Get-ADObject -Server $domain @Cred -LDAPFilter "(primaryGroupID=$rid)" -Properties $props)
+                $props = 'msDS-PrincipalName', 'sAMAccountName', 'userAccountControl'
+                $primary = @(Find-DirObject -Server $domain -Cred $Cred -Filter "(primaryGroupID=$rid)" -Props $props)
             }
             catch
             {
@@ -478,11 +538,10 @@ function Get-GroupMemberList
             $pDn = $p.DistinguishedName
             if ($seen.ContainsKey($pDn)) { continue }
             $seen[$pDn] = $true
-            $pName = $p.'msDS-PrincipalName'
-            if (-not $pName) { $pName = Get-Rdn $pDn }
+            $pName = Get-PrincipalName $p $Cred
             $result.Add(('{0}{1} · основная группа{2}' -f $pName, (Get-DisabledMark $p), $via))
         }
-        foreach ($m in @($group.member))
+        foreach ($m in @($group.member | Where-Object { $_ }))
         {
             if ($seen.ContainsKey($m)) { continue }
             if ($m -match ',CN=ForeignSecurityPrincipals,')
@@ -499,8 +558,8 @@ function Get-GroupMemberList
             }
             try
             {
-                $props = 'objectClass', 'msDS-PrincipalName', 'userAccountControl'
-                $obj = Get-ADObject -Server (Get-DnDomain $m) @Cred -Identity $m -Properties $props
+                $props = 'objectClass', 'msDS-PrincipalName', 'sAMAccountName', 'userAccountControl'
+                $obj = Get-DirObject -Server (Get-DnDomain $m) -Cred $Cred -Dn $m -Props $props
             }
             catch
             {
@@ -508,8 +567,7 @@ function Get-GroupMemberList
                 $result.Add(('{0} · не прочитан{1}' -f (Get-Rdn $m), $via))
                 continue
             }
-            $name = $obj.'msDS-PrincipalName'
-            if (-not $name) { $name = Get-Rdn $m }
+            $name = Get-PrincipalName $obj $Cred
             if ($obj.objectClass -eq 'group')
             {
                 $queue.Enqueue(@($m, $name))
@@ -526,34 +584,182 @@ function Get-GroupMemberList
 
 #region Сбор данных
 
-# Функция собирает снимок леса: домены, объекты, сайты, репликацию и сервисы
-function Get-AdSnapshot
+# Функция возвращает DN домена по DNS-имени: eu.corp.local -> DC=eu,DC=corp,DC=local
+function ConvertTo-DomainDn
 {
-    param([hashtable]$Params, [hashtable]$Cred, [string[]]$Only)
+    param([string]$Name)
+    'DC={0}' -f ($Name -replace '\.', ',DC=')
+}
 
-    $cut      = (Get-Date).AddDays(-$StaleDays)
-    $cutFt    = $cut.ToFileTime()
-    $forest   = Get-ADForest @Params
-    $rootDse  = Get-ADRootDSE @Params
-    $cfgNc    = $rootDse.configurationNamingContext
-    $schemaNc = $rootDse.schemaNamingContext
-
-    # Списки имён за числами отчёта, чтобы по каждой цифре можно было посмотреть, кто это
-    $lists = @{}
-    foreach ($key in 'UsersStale', 'UsersDisabled', 'UsersNoExpire', 'CompsStale', 'CompsDisabled')
+# Функция запоминает, куда привязаны политики из gPLink: что не встретилось ни разу, то GPO без ссылок
+function Add-GpLink
+{
+    param([hashtable]$GpLinks, [string]$GpLink, [string]$Target)
+    foreach ($link in Get-GpLinkInfo $GpLink)
     {
-        $lists[$key] = [System.Collections.Generic.List[string]]::new()
+        if (-not $GpLinks.ContainsKey($link.Guid)) { $GpLinks[$link.Guid] = [System.Collections.Generic.List[string]]::new() }
+        $mark = ''
+        if ($link.Forced) { $mark = ' · принудительно' }
+        if ($link.Off) { $mark = ' · ссылка отключена' }
+        $GpLinks[$link.Guid].Add("$Target$mark")
     }
+}
 
-    $snap =
+# Функция создаёт накопитель данных домена: в снимок он попадает только целиком, поэтому сбой на середине
+# не оставит в общих итогах половину домена, которого нет в таблице доменов
+function New-DomainAcc
+{
+    param([hashtable]$Lists)
+    $acc =
     [pscustomobject] `
     @{
-        Forest     = $forest.Name
-        AllDomains = @($forest.Domains | Sort-Object)
-        ForestMode = "$($forest.ForestMode)"
-        Root       = $forest.RootDomain
-        Schema     = $forest.SchemaMaster
-        Naming     = $forest.DomainNamingMaster
+        Users   = @{ Active=0; Stale=0; Disabled=0; NoExpire=0 }
+        Comps   = @{ Active=0; Stale=0; Disabled=0 }
+        Groups  = 0
+        OS      = @{}
+        OsHosts = @{}
+        Lists   = @{}
+        DCs     = [System.Collections.Generic.List[object]]::new()
+        Trusts  = [System.Collections.Generic.List[object]]::new()
+        Priv    = [System.Collections.Generic.List[object]]::new()
+        Sccm    = [System.Collections.Generic.List[object]]::new()
+        Links   = [System.Collections.Generic.List[object]]::new()
+    }
+    foreach ($key in $Lists.Keys)
+    {
+        $acc.Lists[$key] = [System.Collections.Generic.List[string]]::new()
+    }
+    $acc
+}
+
+# Функция переносит собранный домен в снимок: итоги, списки, DC, доверия, группы, ссылки GPO
+function Add-SnapshotDomain
+{
+    param($Snap, $Acc, $Domain, $Gpos, [hashtable]$GpoBy, [hashtable]$GpLinks)
+    foreach ($key in @($Acc.Users.Keys)) { $Snap.Users[$key] += $Acc.Users[$key] }
+    foreach ($key in @($Acc.Comps.Keys)) { $Snap.Comps[$key] += $Acc.Comps[$key] }
+    foreach ($key in $Acc.Lists.Keys) { $Snap.Lists[$key].AddRange($Acc.Lists[$key]) }
+    foreach ($os in $Acc.OS.Keys)
+    {
+        $Snap.OS[$os] = $Acc.OS[$os] + $Snap.OS[$os]
+        if (-not $Snap.OsHosts.ContainsKey($os)) { $Snap.OsHosts[$os] = [System.Collections.Generic.List[string]]::new() }
+        $Snap.OsHosts[$os].AddRange($Acc.OsHosts[$os])
+    }
+    foreach ($key in 'DCs', 'Trusts', 'Priv', 'Sccm') { $Snap.$key.AddRange($Acc.$key) }
+    foreach ($link in $Acc.Links) { Add-GpLink $GpLinks $link[0] $link[1] }
+    $Snap.Groups += $Acc.Groups
+    $Snap.GPO += @($Gpos).Count
+    $GpoBy[$Domain.Name] = @($Gpos)
+    $Snap.Domains.Add($Domain)
+}
+
+# Функция заполняет у доменов снимка список GPO со ссылками и политики без ссылок
+function Set-SnapshotGpo
+{
+    param($Snap, [hashtable]$GpoBy, [hashtable]$GpLinks)
+    foreach ($domain in $Snap.Domains)
+    {
+        $gpoList =
+        foreach ($gpo in $GpoBy[$domain.Name])
+        {
+            $guid = "$($gpo.Name)".ToUpper()
+            $links = @()
+            if ($GpLinks.ContainsKey($guid)) { $links = @($GpLinks[$guid] | Sort-Object) }
+            $gpoName = if ($gpo.displayName) { $gpo.displayName } else { $gpo.Name }
+            $changed = if ($gpo.whenChanged) { $gpo.whenChanged.ToString('dd.MM.yyyy') } else { '' }
+
+            # Status: 0 — включена, 1 — отключены параметры пользователя, 2 — компьютера, 3 — все
+            [pscustomobject] `
+            @{
+                Name    = $gpoName
+                Status  = [int]$gpo.flags
+                Version = [int]$gpo.versionNumber
+                Changed = $changed
+                Links   = $links
+            }
+        }
+        $domain.Gpos = @($gpoList | Sort-Object -Property Name)
+        $domain.Unlinked = @($domain.Gpos | Where-Object { -not $_.Links.Count } | ForEach-Object -MemberName Name)
+    }
+}
+
+# Функция собирает участников привилегированных групп домена; группа ищется по SID
+function Get-PrivGroup
+{
+    param([string]$Server, [hashtable]$Cred, [string]$SidBase, [string]$NetBios, [bool]$IsRoot)
+    $priv = [ordered]@{}
+    $priv['S-1-5-32-544'] = 'Administrators'
+    $priv["$SidBase-512"] = 'Domain Admins'
+    if ($IsRoot)
+    {
+        $priv["$SidBase-519"] = 'Enterprise Admins'
+        $priv["$SidBase-518"] = 'Schema Admins'
+    }
+    $priv['S-1-5-32-548'] = 'Account Operators'
+    $priv['S-1-5-32-549'] = 'Server Operators'
+    $priv['S-1-5-32-551'] = 'Backup Operators'
+    $priv['S-1-5-32-550'] = 'Print Operators'
+
+    foreach ($sid in $priv.Keys)
+    {
+        $count = -1
+        $members = @()
+        try
+        {
+            $group = @(Find-DirObject -Server $Server -Cred $Cred -Filter "(objectSid=$sid)")
+            if (-not $group.Count) { throw "Группа $sid не найдена" }
+            $members = @(Get-GroupMemberList -GroupDn $group[0].DistinguishedName -Cred $Cred | Sort-Object)
+            $count = $members.Count
+        }
+        catch { Write-Warning -Message "Группа $($priv[$sid]) в домене ${Server}: участники не прочитаны" }
+        [pscustomobject]@{ Group=$priv[$sid]; Domain=$NetBios; Count=$count; Members=$members }
+    }
+}
+
+# Функция дополняет объект из LDAP: DistinguishedName, самый узкий класс объекта, SID строкой
+function ConvertFrom-LdapEntry
+{
+    param($Entry)
+    $Entry | Add-Member -NotePropertyName DistinguishedName -NotePropertyValue $Entry.Dn
+    if ($Entry.PSObject.Properties['objectClass']) { $Entry.objectClass = @($Entry.objectClass)[-1] }
+    if ($Entry.PSObject.Properties['objectSid'] -and $Entry.objectSid -is [byte[]])
+    {
+        $Entry.objectSid = [System.Security.Principal.SecurityIdentifier]::new($Entry.objectSid, 0)
+    }
+    $Entry
+}
+
+# Функция читает объект по DN с сервера его домена
+function Get-DirObject
+{
+    param([string]$Server, [hashtable]$Cred, [string]$Dn, [string[]]$Props)
+    $found = @(Find-LdapEntry -Server $Server -Cred $Cred -Base $Dn -Scope Base -Props $Props)
+    if (-not $found.Count) { throw "Объект $Dn не найден" }
+    ConvertFrom-LdapEntry $found[0]
+}
+
+# Функция ищет объекты во всём домене по фильтру LDAP
+function Find-DirObject
+{
+    param([string]$Server, [hashtable]$Cred, [string]$Filter, [string[]]$Props = @())
+    foreach ($o in Find-LdapEntry -Server $Server -Cred $Cred -Base (ConvertTo-DomainDn $Server) -Filter $Filter -Props $Props)
+    {
+        ConvertFrom-LdapEntry $o
+    }
+}
+
+# Функция создаёт пустой снимок леса; $Forest — объект с Name, Domains, RootDomain, SchemaMaster, DomainNamingMaster
+function New-Snapshot
+{
+    param($Forest, [hashtable]$Lists)
+    [pscustomobject] `
+    @{
+        Forest     = $Forest.Name
+        AllDomains = @($Forest.Domains | Sort-Object)
+        ForestMode = ''
+        Root       = $Forest.RootDomain
+        Schema     = $Forest.SchemaMaster
+        Naming     = $Forest.DomainNamingMaster
         SchemaVer  = $null
         RecycleBin = $null
         Tombstone  = $null
@@ -580,401 +786,680 @@ function Get-AdSnapshot
         Exchange   = $null
         Sccm       = [System.Collections.Generic.List[object]]::new()
         Dhcp       = @()
-        Lists      = $lists
+        Lists      = $Lists
         OsHosts    = @{}
     }
+}
 
+# Функция открывает объект каталога по пути LDAP:// от имени текущей или заданной учётной записи
+function New-LdapEntry
+{
+    param([string]$Path, [hashtable]$Cred)
+
+    # Вход Kerberos или NTLM; на 389 — с подписью и шифрованием, их может требовать политика DC
+    $types = [System.DirectoryServices.AuthenticationTypes]
+    $auth = $types::Secure -bor $types::Signing -bor $types::Sealing
+
+    if ($Path -match '^LDAP://([^/:]+)/(.*)$')
+    {
+        $rest = $Matches[2]
+        $server = Resolve-LdapHost $Matches[1]
+
+        # Порт 389 закрыт, а 636 открыт — то же чтение по TLS; на DC нужен сертификат, которому доверяет компьютер.
+        # Подпись и шифрование поверх TLS DC отклоняет: их заменяет сам TLS
+        $port = ''
+        if ((Get-LdapPort $server) -eq 636)
+        {
+            $port = ':636'
+            $auth = $types::Secure -bor $types::SecureSocketsLayer
+        }
+        $Path = 'LDAP://{0}{1}/{2}' -f $server, $port, $rest
+    }
+
+    # Учётные данные задаются, только если они есть: PowerShell передал бы $null в конструктор пустой строкой,
+    # и вход шёл бы с пустым логином вместо текущего пользователя. Свойства — через psbase: обычное обращение
+    # PowerShell превращает в чтение атрибута LDAP с сервера
+    $entry = [System.DirectoryServices.DirectoryEntry]::new($Path)
+    $entry.psbase.AuthenticationType = $auth
+    if ($Cred.Count)
+    {
+        $entry.psbase.Username = $Cred.Credential.UserName
+        $entry.psbase.Password = $Cred.Credential.GetNetworkCredential().Password
+    }
+    $entry
+}
+
+# Функция проверяет TCP-порт сервера одним подключением с коротким ожиданием; ответ запоминается
+function Test-TcpPort
+{
+    param([string]$Server, [int]$Port)
+    $key = '{0}:{1}' -f $Server.ToLower(), $Port
+    if ($PortState.ContainsKey($key)) { return $PortState[$key] }
+    $tcp = [System.Net.Sockets.TcpClient]::new()
+    try { $open = $tcp.ConnectAsync($Server, $Port).Wait($PortWaitMs) -and $tcp.Connected }
+    catch { $open = $false }
+    finally { $tcp.Dispose() }
+    $PortState[$key] = $open
+    $open
+}
+
+# Функция возвращает порт LDAP сервера: 389, запасной 636 (LDAPS) или 0, если не отвечает ни один
+function Get-LdapPort
+{
+    param([string]$Server)
+    if (Test-TcpPort $Server 389) { return 389 }
+    if (Test-TcpPort $Server 636) { return 636 }
+    0
+}
+
+# Функция возвращает DNS-суффиксы компьютера: основной и суффиксы работающих сетевых подключений
+function Get-DnsSuffix
+{
+    $list = [System.Collections.Generic.List[string]]::new()
+    $list.Add([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().DomainName)
+    foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces())
+    {
+        if ($nic.OperationalStatus -eq 'Up') { $list.Add($nic.GetIPProperties().DnsSuffix) }
+    }
+    @($list | Where-Object { $_ } | Select-Object -Unique)
+}
+
+# Функция находит контроллеры домена по записям SRV в DNS: первым PDC, затем остальные DC — с меньшим
+# приоритетом и большим весом раньше
+function Find-DcByDns
+{
+    param([string]$Domain)
+    $list = [System.Collections.Generic.List[string]]::new()
+    foreach ($name in "_ldap._tcp.pdc._msdcs.$Domain", "_ldap._tcp.dc._msdcs.$Domain")
+    {
+        try { $srv = @(Resolve-DnsName -Name $name -Type SRV -DnsOnly -ErrorAction Stop) }
+        catch { continue }
+        $srv |
+            Where-Object { $_.QueryType -eq 'SRV' } |
+            Sort-Object -Property Priority, @{ e={-$_.Weight} } |
+            ForEach-Object { $list.Add($_.NameTarget.ToLower()) }
+    }
+    @($list | Select-Object -Unique)
+}
+
+# Функция возвращает DC для имени домена: PDC или первый отвечающий DC из записей SRV; имя DC или узла
+# остаётся как есть. Ответ запоминается: DNS спрашивается один раз на имя
+function Resolve-LdapHost
+{
+    param([string]$Name)
+    $key = $Name.ToLower()
+    if (-not $LdapHostOf.ContainsKey($key))
+    {
+        $LdapHostOf[$key] = $Name
+        $ip = $null
+        if (-not [System.Net.IPAddress]::TryParse($Name, [ref]$ip))
+        {
+            foreach ($dc in Find-DcByDns $Name)
+            {
+                if (Get-LdapPort $dc)
+                {
+                    $LdapHostOf[$key] = $dc
+                    break
+                }
+            }
+        }
+    }
+    $LdapHostOf[$key]
+}
+
+# Функция выбирает контроллер для сбора: PDC домена компьютера, а вне домена — первый отвечающий DC,
+# найденный через DNS по имени из -Domain или по DNS-суффиксам компьютера
+function Find-AdTarget
+{
+    param([string]$Domain)
+    try { return [System.DirectoryServices.ActiveDirectory.Domain]::GetComputerDomain().PdcRoleOwner.Name }
+    catch { }
+
+    $names = @(Get-DnsSuffix)
+    if ($Domain -and $Domain -ne '*') { $names = @($Domain) + $names }
+    foreach ($name in @($names | Select-Object -Unique))
+    {
+        foreach ($dc in Find-DcByDns $name)
+        {
+            if (Get-LdapPort $dc) { return $dc }
+        }
+    }
+}
+
+# Функция читает RootDSE сервера по LDAP: разделы каталога и уровень леса
+function Get-LdapRootDse
+{
+    param([string]$Server, [hashtable]$Cred)
+    if (-not (Get-LdapPort $Server)) { throw "${Server}: порты LDAP 389 и 636 не отвечают" }
+    $entry = New-LdapEntry "LDAP://$Server/RootDSE" $Cred
     try
     {
-        $snap.SchemaVer = (Get-ADObject @Params -Identity $schemaNc -Properties objectVersion).objectVersion
+        $p = $entry.psbase.Properties
+        [pscustomobject] `
+        @{
+            Config      = [string]$p['configurationNamingContext'].Value
+            Schema      = [string]$p['schemaNamingContext'].Value
+            RootNc      = [string]$p['rootDomainNamingContext'].Value
+            DefaultNc   = [string]$p['defaultNamingContext'].Value
+            ForestLevel = [int]$p['forestFunctionality'].Value
+        }
     }
-    catch { }
+    finally
+    {
+        $entry.psbase.Dispose()
+    }
+}
+
+# Функция возвращает число ошибок репликации DC подряд по всем партнёрам: читается по RPC, как repadmin /showrepl
+function Get-ReplFailure
+{
+    param([string]$Server, [hashtable]$Cred)
+    $type = [System.DirectoryServices.ActiveDirectory.DirectoryContextType]::DirectoryServer
+    if ($Cred.Count)
+    {
+        $pass = $Cred.Credential.GetNetworkCredential().Password
+        $ctx = [System.DirectoryServices.ActiveDirectory.DirectoryContext]::new($type, $Server, $Cred.Credential.UserName, $pass)
+    }
+    else
+    {
+        $ctx = [System.DirectoryServices.ActiveDirectory.DirectoryContext]::new($type, $Server)
+    }
+    $dc = [System.DirectoryServices.ActiveDirectory.DomainController]::GetDomainController($ctx)
+    try { Get-Sum @($dc.GetAllReplicationNeighbors() | ForEach-Object { $_.ConsecutiveFailureCount }) }
+    finally { $dc.Dispose() }
+}
+
+# Функция кладёт значения атрибута в объект: одно — как есть, несколько — массивом, ни одного — $null.
+# Значение присваивается напрямую: вывод из if развернул бы массив байт (SID, сертификат) в отдельные числа
+function Set-LdapValue
+{
+    param([System.Collections.IDictionary]$Item, [string]$Name, [System.Collections.ICollection]$Values)
+    $Item[$Name] = $null
+    if ($null -eq $Values) { return }
+    if ($Values.Count -eq 1) { $Item[$Name] = $Values[0] }
+    elseif ($Values.Count) { $Item[$Name] = @($Values) }
+}
+
+# Функция читает следующую порцию многозначного атрибута объекта: $Attr вида member;range=1500-*.
+# Возвращает имя пришедшего ключа (в нём границы порции) и значения
+function Get-LdapRangePart
+{
+    param([string]$Server, [hashtable]$Cred, [string]$Dn, [string]$Attr)
+    $root = New-LdapEntry ('LDAP://{0}/{1}' -f $Server, ($Dn -replace '/', '\/')) $Cred
+    $searcher = [System.DirectoryServices.DirectorySearcher]::new($root, '(objectClass=*)', [string[]]@($Attr), [System.DirectoryServices.SearchScope]::Base)
     try
     {
-        $feature = Get-ADOptionalFeature @Params -Filter "Name -eq 'Recycle Bin Feature'"
-        $snap.RecycleBin = @($feature.EnabledScopes).Count -gt 0
+        $found = $searcher.FindOne()
+        $name = ($Attr -split ';')[0]
+        $key = @($found.Properties.PropertyNames | Where-Object { $_ -like "$name;range=*" })
+        if (-not $key.Count) { return [pscustomobject]@{ Key=''; Values=@() } }
+        [pscustomobject]@{ Key=$key[0]; Values=@($found.Properties[$key[0]]) }
+    }
+    finally
+    {
+        $searcher.Dispose()
+        $root.psbase.Dispose()
+    }
+}
+
+# Функция дочитывает многозначный атрибут: больше 1500 значений (MaxValRange) AD отдаёт порциями,
+# первая приходит под ключом вида member;range=0-1499, последняя — с концом *
+function Read-LdapRange
+{
+    param([string]$Server, [hashtable]$Cred, [string]$Dn, [string]$Name, [string]$Key, [System.Collections.ICollection]$First)
+    $all = [System.Collections.Generic.List[object]]::new()
+    foreach ($v in $First) { $all.Add($v) }
+    while ($Key -and $Key -notmatch '-\*$')
+    {
+        $next = 1 + [int]($Key -replace '^.*-')
+        $part = Get-LdapRangePart $Server $Cred $Dn ('{0};range={1}-*' -f $Name, $next)
+        $Key = $part.Key
+        foreach ($v in $part.Values) { $all.Add($v) }
+    }
+    $all.ToArray()
+}
+
+# Функция превращает результат поиска LDAP в объект: DN в Dn, свойства под именами из $Props;
+# многозначный атрибут, пришедший порциями, дочитывается целиком
+function ConvertFrom-LdapResult
+{
+    param([System.Collections.IDictionary]$Properties, [string[]]$Props, [string]$Server, [hashtable]$Cred)
+    $dn = [string]@($Properties['distinguishedname'])[0]
+    $item = [ordered]@{ Dn=$dn }
+    foreach ($name in $Props)
+    {
+        $key = @($Properties.Keys | Where-Object { $_ -like "$name;range=*" })
+        if ($key.Count) { $item[$name] = @(Read-LdapRange $Server $Cred $dn $name $key[0] $Properties[$key[0]]) }
+        else { Set-LdapValue $item $name $Properties[$name] }
+    }
+    [pscustomobject]$item
+}
+
+# Функция ищет объекты по LDAP. Свойства — под теми же именами, что в $Props, и DN в Dn;
+# одно значение приходит как есть, несколько — массивом, ни одного — $null
+function Find-LdapEntry
+{
+    param(
+        [string]$Server, [hashtable]$Cred, [string]$Base,
+        [string]$Filter = '(objectClass=*)', [string[]]$Props = @(), [string]$Scope = 'Subtree'
+    )
+    # Косая черта в DN (OU=Отдел 1/2) разделяла бы путь LDAP://, её нужно экранировать
+    $root = New-LdapEntry ('LDAP://{0}/{1}' -f $Server, ($Base -replace '/', '\/')) $Cred
+
+    # DN приходит, только если его попросить; пустой список свойств — это все атрибуты объекта
+    $load = @($Props) + 'distinguishedName'
+    $searcher = [System.DirectoryServices.DirectorySearcher]::new($root, $Filter, $load, [System.DirectoryServices.SearchScope]$Scope)
+    $searcher.PageSize = 1000
+    try
+    {
+        foreach ($r in $searcher.FindAll())
+        {
+            ConvertFrom-LdapResult $r.Properties $Props $Server $Cred
+        }
+    }
+    finally
+    {
+        $searcher.Dispose()
+        $root.psbase.Dispose()
+    }
+}
+
+# Функция возвращает IPv4-адрес узла по DNS или $null: в каталоге адреса DC нет
+function Resolve-Ipv4
+{
+    param([string]$HostName)
+    try { [string]@([System.Net.Dns]::GetHostAddresses($HostName) | Where-Object { $_.AddressFamily -eq 'InterNetwork' })[0] }
+    catch { $null }
+}
+
+# Функция возвращает лес по LDAP: имя, корневой домен, домены и их crossRef
+function Get-LdapForest
+{
+    param([string]$Server, [hashtable]$Cred)
+    $dse = Get-LdapRootDse $Server $Cred
+
+    # Бит 2 в systemFlags — раздел домена, а не приложения
+    $params =
+    @{
+        Base   = "CN=Partitions,$($dse.Config)"
+        Filter = '(&(objectClass=crossRef)(systemFlags:1.2.840.113556.1.4.803:=2))'
+        Props  = 'dnsRoot', 'nETBIOSName', 'nCName'
+        Scope  = 'OneLevel'
+    }
+    $refs = @(Find-LdapEntry -Server $Server -Cred $Cred @params)
+    $root = [string]@($refs | Where-Object { $_.nCName -eq $dse.RootNc })[0].dnsRoot
+    [pscustomobject]@{ Name=$root; RootDomain=$root; Domains=@($refs | ForEach-Object { [string]$_.dnsRoot }); Refs=$refs; Dse=$dse }
+}
+
+# Функция читает доверия домена по LDAP: партнёр, направление, тип и флаги
+function Get-LdapTrust
+{
+    param([string]$Server, [hashtable]$Cred, [string]$Dn)
+    $dirs  = @{ 0='Disabled'; 1='Inbound'; 2='Outbound'; 3='BiDirectional' }
+    $types = @{ 1='Downlevel'; 2='Uplevel'; 3='MIT'; 4='DCE' }
+    $params =
+    @{
+        Base   = "CN=System,$Dn"
+        Filter = '(objectClass=trustedDomain)'
+        Props  = 'trustPartner', 'trustDirection', 'trustType', 'trustAttributes'
+        Scope  = 'OneLevel'
+    }
+    foreach ($t in Find-LdapEntry -Server $Server -Cred $Cred @params)
+    {
+        # Биты trustAttributes: 0x4 — карантин, 0x8 — лесное, 0x10 — выборочная проверка, 0x20 — внутри леса
+        $attrs = [int]$t.trustAttributes
+        [pscustomobject] `
+        @{
+            Target                  = [string]$t.trustPartner
+            Direction               = $dirs[[int]$t.trustDirection]
+            TrustType               = $types[[int]$t.trustType]
+            ForestTransitive        = ($attrs -band 0x8) -ne 0
+            IntraForest             = ($attrs -band 0x20) -ne 0
+            SelectiveAuthentication = ($attrs -band 0x10) -ne 0
+            SIDFilteringQuarantined = ($attrs -band 0x4) -ne 0
+            TrustAttributes         = $attrs
+        }
+    }
+}
+
+# Функция читает по LDAP контроллеры леса из конфигурации: DNS-имя по DN сервера, сайт и глобальный каталог
+function Get-LdapDcMap
+{
+    param([string]$Server, [hashtable]$Cred, [string]$Config)
+    $srvMap = @{}
+    foreach ($s in Find-LdapEntry -Server $Server -Cred $Cred -Base "CN=Sites,$Config" -Filter '(objectClass=server)' -Props dNSHostName)
+    {
+        if ($s.dNSHostName) { $srvMap[$s.Dn.ToLower()] = "$($s.dNSHostName)".ToLower() }
+    }
+
+    # Бит 1 в options объекта NTDS Settings — глобальный каталог
+    $dcInfo = @{}
+    foreach ($ntds in Find-LdapEntry -Server $Server -Cred $Cred -Base "CN=Sites,$Config" -Filter '(objectClass=nTDSDSA)' -Props options)
+    {
+        $srvDn = Get-Parent $ntds.Dn
+        $item = [pscustomobject]@{ Short=(Get-Rdn $srvDn 0).ToUpper(); Site=(Get-Rdn $srvDn 2); GC=([int]$ntds.options -band 1) -eq 1 }
+        $dcInfo[(Get-ServerHost $ntds.Dn $srvMap)] = $item
+    }
+    [pscustomobject]@{ SrvMap=$srvMap; DcInfo=$dcInfo }
+}
+
+# Функция собирает домен по LDAP в накопитель $Acc и возвращает объект домена и его GPO
+function Get-LdapDomain
+{
+    param(
+        [string]$Name, [string]$Dn, [string]$NetBios, [hashtable]$Cred, $Acc, $Map,
+        [string[]]$AllDomains, [string]$RootDomain
+    )
+    if (-not (Get-LdapPort $Name)) { throw "${Name}: порты LDAP 389 и 636 не отвечают" }
+    $cut   = (Get-Date).AddDays(-$StaleDays)
+    $cutFt = $cut.ToFileTime()
+    $srv   = @{ Server=$Name; Cred=$Cred }
+
+    $headProps = 'msDS-Behavior-Version', 'fSMORoleOwner', 'gPLink', 'ms-DS-MachineAccountQuota', 'minPwdLength', 'lockoutThreshold', 'objectSid'
+    $head = ConvertFrom-LdapEntry (@(Find-LdapEntry @srv -Base $Dn -Scope Base -Props $headProps)[0])
+    $rid = @(Find-LdapEntry @srv -Base "CN=RID Manager$,CN=System,$Dn" -Scope Base -Props fSMORoleOwner)[0]
+    $infra = @(Find-LdapEntry @srv -Base "CN=Infrastructure,$Dn" -Scope Base -Props fSMORoleOwner)[0]
+    $Acc.Links.Add(@($head.gPLink, $Name))
+    $up = $Name -replace '^[^.]+\.'
+    $inUsers = [System.Collections.Generic.List[string]]::new()
+    $inComps = [System.Collections.Generic.List[string]]::new()
+
+    $domain =
+    [pscustomobject] `
+    @{
+        Name     = $Name
+        NetBIOS  = $NetBios
+        Dn       = $Dn
+        Mode     = 'Windows{0}Domain' -f $LdapLevels[[int]$head.'msDS-Behavior-Version']
+        Parent   = if ($AllDomains -contains $up) { $up } else { $null }
+        PDC      = Get-ServerHost $head.fSMORoleOwner $Map.SrvMap
+        RID      = Get-ServerHost $rid.fSMORoleOwner $Map.SrvMap
+        Infra    = Get-ServerHost $infra.fSMORoleOwner $Map.SrvMap
+        Users    = 0
+        Comps    = 0
+        DCs      = 0
+        Gpo      = 0
+        RootGpo  = Get-GpLinkCount $head.gPLink
+        Unlinked = @()
+        Gpos     = @()
+        Ous      = @()
+        InUsers  = 0
+        InComps  = 0
+        InUNames = $inUsers
+        InCNames = $inComps
+        MinLen   = $head.minPwdLength
+        Lockout  = $head.lockoutThreshold
+        Krbtgt   = $null
+        Maq      = $head.'ms-DS-MachineAccountQuota'
+    }
+    try
+    {
+        $krbtgt = @(Find-LdapEntry @srv -Base "CN=krbtgt,CN=Users,$Dn" -Scope Base -Props pwdLastSet)[0]
+        if ($krbtgt.pwdLastSet) { $domain.Krbtgt = [int]((Get-Date) - [datetime]::FromFileTime($krbtgt.pwdLastSet)).TotalDays }
     }
     catch { }
+
+    # Счётчики объектов по родительскому DN, из них потом строится дерево OU
+    $uBy = @{}
+    $cBy = @{}
+    $gBy = @{}
+    $cnUsers = "CN=Users,$Dn"
+    $cnComps = "CN=Computers,$Dn"
+
+    # Биты userAccountControl: 0x2 — отключена, 0x10000 — пароль бессрочный; 0x800 — учётка доверия
+    $userFilter = '(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2048)))'
+    $userProps = 'sAMAccountName', 'userAccountControl', 'lastLogonTimestamp', 'whenCreated', 'objectSid'
+    foreach ($u in Find-LdapEntry @srv -Base $Dn -Filter $userFilter -Props $userProps)
+    {
+        $domain.Users++
+        $par = Get-Parent $u.Dn
+        $uBy[$par] = 1 + $uBy[$par]
+        $uac = [int]$u.userAccountControl
+        $login = '{0}\{1}' -f $NetBios, $u.sAMAccountName
+        if ($uac -band 0x2)
+        {
+            $Acc.Users.Disabled++
+            $Acc.Lists.UsersDisabled.Add($login)
+            continue
+        }
+        if ($u.lastLogonTimestamp -lt $cutFt -and $u.whenCreated -lt $cut)
+        {
+            $Acc.Users.Stale++
+            $Acc.Lists.UsersStale.Add(('{0} ({1})' -f $login, (Format-LogonDate $u.lastLogonTimestamp)))
+        }
+        else
+        {
+            $Acc.Users.Active++
+        }
+        if ($uac -band 0x10000)
+        {
+            $Acc.Users.NoExpire++
+            $Acc.Lists.UsersNoExpire.Add($login)
+        }
+
+        # RID < 1000: встроенные Administrator, Guest, krbtgt и т. п.
+        $sid = [System.Security.Principal.SecurityIdentifier]::new([byte[]]$u.objectSid, 0).Value
+        if ($par -eq $cnUsers -and [int]($sid -replace '^.+-') -ge 1000)
+        {
+            $domain.InUsers++
+            $inUsers.Add($login)
+        }
+    }
+
+    # Управляемые учётки служб — наследники класса computer, но это не компьютеры
+    $compFilter = '(&(objectClass=computer)(!(objectClass=msDS-GroupManagedServiceAccount))(!(objectClass=msDS-ManagedServiceAccount))(!(objectClass=msDS-DelegatedManagedServiceAccount)))'
+    $compProps = 'name', 'dNSHostName', 'userAccountControl', 'lastLogonTimestamp', 'whenCreated', 'operatingSystem', 'operatingSystemVersion'
+    foreach ($c in Find-LdapEntry @srv -Base $Dn -Filter $compFilter -Props $compProps)
+    {
+        $domain.Comps++
+        $par = Get-Parent $c.Dn
+        $cBy[$par] = 1 + $cBy[$par]
+        $uac = [int]$c.userAccountControl
+        $pcName = '{0}\{1}' -f $NetBios, $c.name
+        $os = ConvertTo-OsName $c.operatingSystem $c.operatingSystemVersion
+
+        # Биты userAccountControl: 0x2000 — DC, 0x4000000 — RODC
+        if ($uac -band 0x2000 -or $uac -band 0x4000000)
+        {
+            $domain.DCs++
+            $dcHost = "$($c.dNSHostName)".ToLower()
+            $info = if ($Map.DcInfo.ContainsKey($dcHost)) { $Map.DcInfo[$dcHost] } else { $null }
+            $item =
+            [pscustomobject] `
+            @{
+                Name   = $dcHost
+                Short  = "$($c.name)".ToUpper()
+                Domain = $Name
+                Site   = if ($info) { $info.Site } else { '' }
+                OS     = $os
+                IP     = Resolve-Ipv4 $dcHost
+                GC     = if ($info) { $info.GC } else { $false }
+                RODC   = ($uac -band 0x4000000) -ne 0
+            }
+            $Acc.DCs.Add($item)
+        }
+        if ($uac -band 0x2)
+        {
+            $Acc.Comps.Disabled++
+            $Acc.Lists.CompsDisabled.Add($pcName)
+            continue
+        }
+
+        $Acc.OS[$os] = 1 + $Acc.OS[$os]
+        if (-not $Acc.OsHosts.ContainsKey($os)) { $Acc.OsHosts[$os] = [System.Collections.Generic.List[string]]::new() }
+        $Acc.OsHosts[$os].Add($pcName)
+        if ($c.lastLogonTimestamp -lt $cutFt -and $c.whenCreated -lt $cut)
+        {
+            $Acc.Comps.Stale++
+            $Acc.Lists.CompsStale.Add(('{0} ({1})' -f $pcName, (Format-LogonDate $c.lastLogonTimestamp)))
+        }
+        else
+        {
+            $Acc.Comps.Active++
+        }
+        if ($par -eq $cnComps)
+        {
+            $domain.InComps++
+            $inComps.Add($pcName)
+        }
+    }
+
+    foreach ($g in Find-LdapEntry @srv -Base $Dn -Filter '(objectClass=group)')
+    {
+        $Acc.Groups++
+        $par = Get-Parent $g.Dn
+        $gBy[$par] = 1 + $gBy[$par]
+    }
+
+    # Имя GPO — его GUID из cn
+    $gpoParams =
+    @{
+        Base   = "CN=Policies,CN=System,$Dn"
+        Filter = '(objectClass=groupPolicyContainer)'
+        Props  = 'cn', 'displayName', 'flags', 'versionNumber', 'whenChanged'
+        Scope  = 'OneLevel'
+    }
+    $gpos =
+    foreach ($g in Find-LdapEntry @srv @gpoParams)
+    {
+        [pscustomobject]@{ Name=[string]$g.cn; displayName=$g.displayName; flags=$g.flags; versionNumber=$g.versionNumber; whenChanged=$g.whenChanged }
+    }
+    $gpos = @($gpos)
+    $domain.Gpo = $gpos.Count
+
+    $ous =
+    foreach ($o in Find-LdapEntry @srv -Base $Dn -Filter '(objectClass=organizationalUnit)' -Props name, gPLink, gPOptions)
+    {
+        $Acc.Links.Add(@($o.gPLink, ('{0}/{1}' -f $Name, (ConvertTo-OuPath $o.Dn))))
+        [pscustomobject] `
+        @{
+            Dn     = $o.Dn
+            Name   = [string]$o.name
+            Parent = Get-Parent $o.Dn
+            U      = [int]$uBy[$o.Dn]
+            C      = [int]$cBy[$o.Dn]
+            G      = [int]$gBy[$o.Dn]
+            Gpo    = Get-GpLinkCount $o.gPLink
+            Block  = ([int]$o.gPOptions -band 1) -eq 1
+        }
+    }
+    $domain.Ous = @($ous)
+
+    foreach ($t in Get-LdapTrust -Server $Name -Cred $Cred -Dn $Dn)
+    {
+        $item =
+        [pscustomobject] `
+        @{
+            From       = $Name
+            To         = $t.Target
+            Direction  = $t.Direction
+            Type       = $t.TrustType
+            Forest     = $t.ForestTransitive
+            Intra      = $t.IntraForest
+            Selective  = $t.SelectiveAuthentication
+            Quarantine = $t.SIDFilteringQuarantined
+            SidHistory = ($t.TrustAttributes -band 0x40) -ne 0
+        }
+        $Acc.Trusts.Add($item)
+    }
+
+    foreach ($item in Get-PrivGroup -Server $Name -Cred $Cred -SidBase "$($head.objectSid)" -NetBios $NetBios -IsRoot ($Name -eq $RootDomain))
+    {
+        $Acc.Priv.Add($item)
+    }
+
+    # Контейнера System Management нет, если схема не расширена под SCCM: это не ошибка
+    try
+    {
+        $mpParams =
+        @{
+            Base   = "CN=System Management,CN=System,$Dn"
+            Filter = '(&(objectClass=mSSMSManagementPoint)(cn=SMS-MP-*))'
+            Props  = 'mSSMSMPName', 'mSSMSSiteCode', 'mSSMSVersion'
+        }
+        foreach ($mp in Find-LdapEntry @srv @mpParams)
+        {
+            $Acc.Sccm.Add([pscustomobject]@{ Domain=$Name; Code=$mp.mSSMSSiteCode; Host=(@($mp.mSSMSMPName) -join ', '); Version=$mp.mSSMSVersion })
+        }
+    }
+    catch { }
+
+    [pscustomobject]@{ Domain=$domain; Gpos=$gpos }
+}
+
+# Функция собирает снимок леса по LDAP: домены, объекты, сайты, репликацию и сервисы
+function Get-AdSnapshot
+{
+    param([string]$Server, [hashtable]$Cred, [string[]]$Only)
+
+    $forest = Get-LdapForest $Server $Cred
+    $cfgNc  = $forest.Dse.Config
+    $ldap   = @{ Server=$Server; Cred=$Cred }
+    $map    = Get-LdapDcMap $Server $Cred $cfgNc
+
+    $lists = @{}
+    foreach ($key in 'UsersStale', 'UsersDisabled', 'UsersNoExpire', 'CompsStale', 'CompsDisabled')
+    {
+        $lists[$key] = [System.Collections.Generic.List[string]]::new()
+    }
+
+    $schema = @(Find-LdapEntry @ldap -Base $forest.Dse.Schema -Scope Base -Props fSMORoleOwner, objectVersion)[0]
+    $parts = @(Find-LdapEntry @ldap -Base "CN=Partitions,$cfgNc" -Scope Base -Props fSMORoleOwner, 'msDS-EnabledFeature')[0]
+    $forest | Add-Member -NotePropertyName SchemaMaster -NotePropertyValue (Get-ServerHost $schema.fSMORoleOwner $map.SrvMap)
+    $forest | Add-Member -NotePropertyName DomainNamingMaster -NotePropertyValue (Get-ServerHost $parts.fSMORoleOwner $map.SrvMap)
+
+    $snap = New-Snapshot $forest $lists
+    $snap.ForestMode = 'Windows{0}Forest' -f $LdapLevels[$forest.Dse.ForestLevel]
+    $snap.SchemaVer = $schema.objectVersion
+    $snap.RecycleBin = [bool]@($parts.'msDS-EnabledFeature' | Where-Object { $_ -like 'CN=Recycle Bin Feature,*' }).Count
     try
     {
         $dsDn = "CN=Directory Service,CN=Windows NT,CN=Services,$cfgNc"
-        $snap.Tombstone = (Get-ADObject @Params -Identity $dsDn -Properties tombstoneLifetime).tombstoneLifetime
+        $snap.Tombstone = @(Find-LdapEntry @ldap -Base $dsDn -Scope Base -Props tombstoneLifetime)[0].tombstoneLifetime
     }
     catch
     {
-        # -1: прочитать не удалось; $null — атрибут не задан, и действует срок по умолчанию
         $snap.Tombstone = -1
     }
 
-    # Где привязана каждая политика: сайты, корни доменов, OU. Что не встретилось ни разу, то GPO без ссылок
     $gpLinks = @{}
     $gpoBy = @{}
-    $addLinks =
-    {
-        param([string]$GpLink, [string]$Target)
-        foreach ($link in Get-GpLinkInfo $GpLink)
-        {
-            if (-not $gpLinks.ContainsKey($link.Guid)) { $gpLinks[$link.Guid] = [System.Collections.Generic.List[string]]::new() }
-            $mark = ''
-            if ($link.Forced) { $mark = ' · принудительно' }
-            if ($link.Off) { $mark = ' · ссылка отключена' }
-            $gpLinks[$link.Guid].Add("$Target$mark")
-        }
-    }
-    $siteParams =
-    @{
-        SearchBase  = "CN=Sites,$cfgNc"
-        SearchScope = 'OneLevel'
-        Filter      = "objectClass -eq 'site'"
-        Properties  = 'gPLink'
-    }
-    $siteObjs = @(Get-ADObject @Params @siteParams)
-
-    # Серверы сайтов с NTDS Settings — все DC леса: по DN сервера находится DNS-имя DC
-    # Короткие имена DC в разных доменах могут совпадать, поэтому дальше DC везде различаются по DNS-имени
-    $srvMap = @{}
-    $forestDcs = [System.Collections.Generic.List[object]]::new()
-    $srvParams =
-    @{
-        SearchBase = "CN=Sites,$cfgNc"
-        Filter     = "objectClass -eq 'server'"
-        Properties = 'dNSHostName'
-    }
-    $ntdsParams =
-    @{
-        SearchBase = "CN=Sites,$cfgNc"
-        Filter     = "objectClass -eq 'nTDSDSA'"
-    }
-    $servers = @{}
-    foreach ($s in Get-ADObject @Params @srvParams)
-    {
-        $servers[$s.DistinguishedName.ToLower()] = $s
-        if ($s.dNSHostName) { $srvMap[$s.DistinguishedName.ToLower()] = "$($s.dNSHostName)".ToLower() }
-    }
-    foreach ($ntds in Get-ADObject @Params @ntdsParams)
-    {
-        $srvDn = Get-Parent $ntds.DistinguishedName
-        if (-not $servers.ContainsKey($srvDn.ToLower())) { continue }
-        $item = [pscustomobject]@{ Short=(Get-Rdn $srvDn 0).ToUpper(); Site=(Get-Rdn $srvDn 2) }
-        $forestDcs.Add($item)
-    }
+    $siteObjs = @(Find-LdapEntry @ldap -Base "CN=Sites,$cfgNc" -Filter '(objectClass=site)' -Props name, gPLink -Scope OneLevel)
     foreach ($site in $siteObjs)
     {
-        & $addLinks $site.gPLink "сайт $($site.Name)"
+        Add-GpLink $gpLinks $site.gPLink "сайт $($site.name)"
     }
 
-    $doms = @($forest.Domains)
+    # Корень леса первым: в таблицах и списках групп он идёт перед остальными доменами
+    $doms = @($snap.AllDomains | Sort-Object -Property @{ e={$_ -ne $forest.RootDomain} }, @{ e={$_} })
     if ($Only) { $doms = @($doms | Where-Object { $Only -contains $_ }) }
     if (-not $doms.Count)
     {
         $msg = 'Домен {0} не найден в лесу {1}. Домены леса: {2}'
-        throw ($msg -f ($Only -join ', '), $forest.Name, (@($forest.Domains) -join ', '))
+        throw ($msg -f ($Only -join ', '), $forest.Name, ($snap.AllDomains -join ', '))
     }
     $i = 0
     foreach ($name in $doms)
     {
         Write-Progress -Activity 'ADAtlas: сбор данных' -Status "Домен $name" -PercentComplete (100 * $i / $doms.Count)
         $i++
-        $srv = @{ Server=$name } + $Cred
-
-        # Данные домена копятся отдельно и попадают в снимок только целиком: сбой на середине не оставит
-        # в общих итогах половину домена, которого нет в таблице доменов
-        $acc =
-        [pscustomobject] `
-        @{
-            Users   = @{ Active=0; Stale=0; Disabled=0; NoExpire=0 }
-            Comps   = @{ Active=0; Stale=0; Disabled=0 }
-            Groups  = 0
-            OS      = @{}
-            OsHosts = @{}
-            Lists   = @{}
-            DCs     = [System.Collections.Generic.List[object]]::new()
-            Trusts  = [System.Collections.Generic.List[object]]::new()
-            Priv    = [System.Collections.Generic.List[object]]::new()
-            Sccm    = [System.Collections.Generic.List[object]]::new()
-            Links   = [System.Collections.Generic.List[object]]::new()
-        }
-        foreach ($key in $lists.Keys)
-        {
-            $acc.Lists[$key] = [System.Collections.Generic.List[string]]::new()
-        }
+        $acc = New-DomainAcc $lists
         try
         {
-            $adDomain = Get-ADDomain @srv
-            $dn = $adDomain.DistinguishedName
-            $root = Get-ADObject @srv -Identity $dn -Properties gPLink, 'ms-DS-MachineAccountQuota'
-            $acc.Links.Add(@($root.gPLink, $adDomain.DNSRoot))
-            $inUsers = [System.Collections.Generic.List[string]]::new()
-            $inComps = [System.Collections.Generic.List[string]]::new()
-
-            $domain =
-            [pscustomobject] `
+            $ref = @($forest.Refs | Where-Object { $_.dnsRoot -eq $name })[0]
+            $domParams =
             @{
-                Name     = $adDomain.DNSRoot
-                NetBIOS  = $adDomain.NetBIOSName
-                Dn       = $dn
-                Mode     = "$($adDomain.DomainMode)"
-                Parent   = $adDomain.ParentDomain
-                PDC      = $adDomain.PDCEmulator
-                RID      = $adDomain.RIDMaster
-                Infra    = $adDomain.InfrastructureMaster
-                Users    = 0
-                Comps    = 0
-                DCs      = 0
-                Gpo      = 0
-                RootGpo  = Get-GpLinkCount $root.gPLink
-                Unlinked = @()
-                Gpos     = @()
-                Ous      = @()
-                InUsers  = 0
-                InComps  = 0
-                InUNames = $inUsers
-                InCNames = $inComps
-                MinLen   = $null
-                Lockout  = $null
-                Krbtgt   = $null
-                Maq      = $root.'ms-DS-MachineAccountQuota'
+                Name       = $name
+                Dn         = [string]$ref.nCName
+                NetBios    = [string]$ref.nETBIOSName
+                Cred       = $Cred
+                Acc        = $acc
+                Map        = $map
+                AllDomains = $snap.AllDomains
+                RootDomain = $forest.RootDomain
             }
-            try
-            {
-                $policy = Get-ADDefaultDomainPasswordPolicy @srv
-                $domain.MinLen = $policy.MinPasswordLength
-                $domain.Lockout = $policy.LockoutThreshold
-            }
-            catch { }
-            try
-            {
-                $krbtgt = Get-ADUser @srv -Identity krbtgt -Properties PasswordLastSet
-                if ($krbtgt.PasswordLastSet) { $domain.Krbtgt = [int]((Get-Date) - $krbtgt.PasswordLastSet).TotalDays }
-            }
-            catch { }
-
-            # Счётчики объектов по родительскому DN, из них потом строится дерево OU
-            $uBy = @{}
-            $cBy = @{}
-            $gBy = @{}
-            $cnUsers = "CN=Users,$dn"
-            $cnComps = "CN=Computers,$dn"
-
-            # Учётки междоменного доверия (вида Z$, флаг 2048) — служебные, это не пользователи
-            $userFilter = '(!(userAccountControl:1.2.840.113556.1.4.803:=2048))'
-            foreach ($u in Get-ADUser @srv -LDAPFilter $userFilter -Properties LastLogonTimestamp, PasswordNeverExpires, whenCreated)
-            {
-                $domain.Users++
-                $par = Get-Parent $u.DistinguishedName
-                $uBy[$par] = 1 + $uBy[$par]
-                $login = '{0}\{1}' -f $adDomain.NetBIOSName, $u.SamAccountName
-                if (-not $u.Enabled)
-                {
-                    $acc.Users.Disabled++
-                    $acc.Lists.UsersDisabled.Add($login)
-                    continue
-                }
-
-                # Новая учётка без входа ещё не «старая»
-                $stale = $u.LastLogonTimestamp -lt $cutFt -and $u.whenCreated -lt $cut
-                if ($stale)
-                {
-                    $acc.Users.Stale++
-                    $acc.Lists.UsersStale.Add(('{0} ({1})' -f $login, (Format-LogonDate $u.LastLogonTimestamp)))
-                }
-                else
-                {
-                    $acc.Users.Active++
-                }
-                if ($u.PasswordNeverExpires)
-                {
-                    $acc.Users.NoExpire++
-                    $acc.Lists.UsersNoExpire.Add($login)
-                }
-
-                # RID < 1000: встроенные Administrator, Guest, krbtgt и т. п.
-                if ($par -eq $cnUsers -and [int]("$($u.SID)" -replace '^.+-') -ge 1000)
-                {
-                    $domain.InUsers++
-                    $inUsers.Add($login)
-                }
-            }
-
-            # Управляемые учётки служб (gMSA, MSA, dMSA) — наследники класса computer, но это не компьютеры
-            $compFilter = '(&(!(objectClass=msDS-GroupManagedServiceAccount))(!(objectClass=msDS-ManagedServiceAccount))(!(objectClass=msDS-DelegatedManagedServiceAccount)))'
-            $compProps = 'LastLogonTimestamp', 'OperatingSystem', 'OperatingSystemVersion', 'whenCreated'
-            foreach ($c in Get-ADComputer @srv -LDAPFilter $compFilter -Properties $compProps)
-            {
-                $domain.Comps++
-                $par = Get-Parent $c.DistinguishedName
-                $cBy[$par] = 1 + $cBy[$par]
-                $pcName = '{0}\{1}' -f $adDomain.NetBIOSName, $c.Name
-                if (-not $c.Enabled)
-                {
-                    $acc.Comps.Disabled++
-                    $acc.Lists.CompsDisabled.Add($pcName)
-                    continue
-                }
-
-                $os = ConvertTo-OsName $c.OperatingSystem $c.OperatingSystemVersion
-                $acc.OS[$os] = 1 + $acc.OS[$os]
-                if (-not $acc.OsHosts.ContainsKey($os)) { $acc.OsHosts[$os] = [System.Collections.Generic.List[string]]::new() }
-                $acc.OsHosts[$os].Add($pcName)
-
-                $stale = $c.LastLogonTimestamp -lt $cutFt -and $c.whenCreated -lt $cut
-                if ($stale)
-                {
-                    $acc.Comps.Stale++
-                    $acc.Lists.CompsStale.Add(('{0} ({1})' -f $pcName, (Format-LogonDate $c.LastLogonTimestamp)))
-                }
-                else
-                {
-                    $acc.Comps.Active++
-                }
-                if ($par -eq $cnComps)
-                {
-                    $domain.InComps++
-                    $inComps.Add($pcName)
-                }
-            }
-
-            foreach ($g in Get-ADGroup @srv -Filter *)
-            {
-                $acc.Groups++
-                $par = Get-Parent $g.DistinguishedName
-                $gBy[$par] = 1 + $gBy[$par]
-            }
-
-            $gpoParams =
-            @{
-                SearchBase  = "CN=Policies,CN=System,$dn"
-                SearchScope = 'OneLevel'
-                Filter      = "objectClass -eq 'groupPolicyContainer'"
-                Properties  = 'displayName', 'flags', 'versionNumber', 'whenChanged'
-            }
-            $gpos = @(Get-ADObject @srv @gpoParams)
-            $domain.Gpo = $gpos.Count
-
-            $ous =
-            foreach ($o in Get-ADOrganizationalUnit @srv -Filter * -Properties gPLink, gPOptions)
-            {
-                $ouDn = $o.DistinguishedName
-                $acc.Links.Add(@($o.gPLink, ('{0}/{1}' -f $adDomain.DNSRoot, (ConvertTo-OuPath $ouDn))))
-
-                [pscustomobject] `
-                @{
-                    Dn     = $ouDn
-                    Name   = $o.Name
-                    Parent = Get-Parent $ouDn
-                    U      = [int]$uBy[$ouDn]
-                    C      = [int]$cBy[$ouDn]
-                    G      = [int]$gBy[$ouDn]
-                    Gpo    = Get-GpLinkCount $o.gPLink
-                    Block  = ([int]$o.gPOptions -band 1) -eq 1
-                }
-            }
-            $domain.Ous = @($ous)
-
-            foreach ($dc in Get-ADDomainController @srv -Filter *)
-            {
-                $domain.DCs++
-                $item =
-                [pscustomobject] `
-                @{
-                    Name   = "$($dc.HostName)".ToLower()
-                    Short  = $dc.Name.ToUpper()
-                    Domain = $adDomain.DNSRoot
-                    Site   = $dc.Site
-                    OS     = ConvertTo-OsName $dc.OperatingSystem $dc.OperatingSystemVersion
-                    IP     = $dc.IPv4Address
-                    GC     = $dc.IsGlobalCatalog
-                    RODC   = $dc.IsReadOnly
-                }
-                $acc.DCs.Add($item)
-            }
-
-            foreach ($t in Get-ADTrust @srv -Filter *)
-            {
-                $item =
-                [pscustomobject] `
-                @{
-                    From       = $adDomain.DNSRoot
-                    To         = $t.Target
-                    Direction  = "$($t.Direction)"
-                    Type       = "$($t.TrustType)"
-                    Forest     = [bool]$t.ForestTransitive
-                    Intra      = [bool]$t.IntraForest
-                    Selective  = [bool]$t.SelectiveAuthentication
-                    Quarantine = [bool]$t.SIDFilteringQuarantined
-                    SidHistory = [bool]([int]$t.TrustAttributes -band 0x40)
-                }
-                $acc.Trusts.Add($item)
-            }
-
-            $sidBase = "$($adDomain.DomainSID)"
-            $priv = [ordered]@{}
-            $priv['S-1-5-32-544'] = 'Administrators'
-            $priv["$sidBase-512"] = 'Domain Admins'
-            if ($adDomain.DNSRoot -eq $forest.RootDomain)
-            {
-                $priv["$sidBase-519"] = 'Enterprise Admins'
-                $priv["$sidBase-518"] = 'Schema Admins'
-            }
-            $priv['S-1-5-32-548'] = 'Account Operators'
-            $priv['S-1-5-32-549'] = 'Server Operators'
-            $priv['S-1-5-32-551'] = 'Backup Operators'
-            $priv['S-1-5-32-550'] = 'Print Operators'
-
-            foreach ($sid in $priv.Keys)
-            {
-                $count = -1
-                $members = @()
-                try
-                {
-                    $groupDn = (Get-ADGroup @srv -Identity $sid).DistinguishedName
-                    $members = @(Get-GroupMemberList -GroupDn $groupDn -Cred $Cred | Sort-Object)
-                    $count = $members.Count
-                }
-                catch { Write-Warning -Message "Группа $($priv[$sid]) в домене ${name}: участники не прочитаны" }
-                $item = [pscustomobject]@{ Group=$priv[$sid]; Domain=$adDomain.NetBIOSName; Count=$count; Members=$members }
-                $acc.Priv.Add($item)
-            }
-
-            # Контейнера System Management нет, если схема не расширена под SCCM: это не ошибка
-            try
-            {
-                $mpParams =
-                @{
-                    SearchBase = "CN=System Management,CN=System,$dn"
-                    Filter     = "objectClass -eq 'mSSMSManagementPoint' -and Name -like 'SMS-MP-*'"
-                    Properties = 'mSSMSMPName', 'mSSMSSiteCode', 'mSSMSVersion'
-                }
-                foreach ($mp in Get-ADObject @srv @mpParams)
-                {
-                    $item =
-                    [pscustomobject] `
-                    @{
-                        Domain  = $adDomain.DNSRoot
-                        Code    = $mp.mSSMSSiteCode
-                        Host    = @($mp.mSSMSMPName) -join ', '
-                        Version = $mp.mSSMSVersion
-                    }
-                    $acc.Sccm.Add($item)
-                }
-            }
-            catch { }
-
-            foreach ($key in @($acc.Users.Keys)) { $snap.Users[$key] += $acc.Users[$key] }
-            foreach ($key in @($acc.Comps.Keys)) { $snap.Comps[$key] += $acc.Comps[$key] }
-            foreach ($key in $acc.Lists.Keys) { $lists[$key].AddRange($acc.Lists[$key]) }
-            foreach ($os in $acc.OS.Keys)
-            {
-                $snap.OS[$os] = $acc.OS[$os] + $snap.OS[$os]
-                if (-not $snap.OsHosts.ContainsKey($os)) { $snap.OsHosts[$os] = [System.Collections.Generic.List[string]]::new() }
-                $snap.OsHosts[$os].AddRange($acc.OsHosts[$os])
-            }
-            foreach ($key in 'DCs', 'Trusts', 'Priv', 'Sccm') { $snap.$key.AddRange($acc.$key) }
-            foreach ($link in $acc.Links) { & $addLinks $link[0] $link[1] }
-            $snap.Groups += $acc.Groups
-            $snap.GPO += $gpos.Count
-            $gpoBy[$adDomain.DNSRoot] = $gpos
-            $snap.Domains.Add($domain)
+            $part = Get-LdapDomain @domParams
+            Add-SnapshotDomain $snap $acc $part.Domain $part.Gpos $gpoBy $gpLinks
         }
         catch
         {
@@ -982,93 +1467,74 @@ function Get-AdSnapshot
             $snap.Skipped.Add(('{0}: {1}' -f $name, $_.Exception.Message))
         }
     }
-
-    foreach ($domain in $snap.Domains)
-    {
-        $gpoList =
-        foreach ($gpo in $gpoBy[$domain.Name])
-        {
-            $guid = "$($gpo.Name)".ToUpper()
-            $links = @()
-            if ($gpLinks.ContainsKey($guid)) { $links = @($gpLinks[$guid] | Sort-Object) }
-            $gpoName = if ($gpo.displayName) { $gpo.displayName } else { $gpo.Name }
-            $changed = if ($gpo.whenChanged) { $gpo.whenChanged.ToString('dd.MM.yyyy') } else { '' }
-
-            # Status: 0 — включена, 1 — отключены параметры пользователя, 2 — компьютера, 3 — все
-            [pscustomobject] `
-            @{
-                Name    = $gpoName
-                Status  = [int]$gpo.flags
-                Version = [int]$gpo.versionNumber
-                Changed = $changed
-                Links   = $links
-            }
-        }
-        $domain.Gpos = @($gpoList | Sort-Object -Property Name)
-        $domain.Unlinked = @($domain.Gpos | Where-Object { -not $_.Links.Count } | ForEach-Object -MemberName Name)
-    }
+    Set-SnapshotGpo $snap $gpoBy $gpLinks
 
     Write-Progress -Activity 'ADAtlas: сбор данных' -Status 'Сайты, подсети, репликация' -PercentComplete 90
     $subnets =
-    foreach ($net in Get-ADReplicationSubnet @Params -Filter *)
+    foreach ($net in Find-LdapEntry @ldap -Base "CN=Subnets,CN=Sites,$cfgNc" -Filter '(objectClass=subnet)' -Props name, siteObject)
     {
-        $siteName = if ($net.Site) { Get-Rdn $net.Site 0 } else { '' }
-        [pscustomobject]@{ Name=$net.Name; Site=$siteName }
+        $siteName = if ($net.siteObject) { Get-Rdn $net.siteObject 0 } else { '' }
+        [pscustomobject]@{ Name=[string]$net.name; Site=$siteName }
     }
     $snap.Subnets = @($subnets)
 
     $sites =
     foreach ($site in $siteObjs)
     {
-        # DC сайта — по конфигурации леса: так сайт не выглядит пустым, когда выбран один домен
-        $siteDcs = @($forestDcs | Where-Object { $_.Site -eq $site.Name } | ForEach-Object -MemberName Short | Sort-Object)
-        $siteNets = @($snap.Subnets | Where-Object { $_.Site -eq $site.Name } | ForEach-Object -MemberName Name)
-        [pscustomobject]@{ Name=$site.Name; DCs=$siteDcs; Subnets=$siteNets }
+        $siteName = [string]$site.name
+        $siteDcs = @($map.DcInfo.Values | Where-Object { $_.Site -eq $siteName } | ForEach-Object -MemberName Short | Sort-Object)
+        $siteNets = @($snap.Subnets | Where-Object { $_.Site -eq $siteName } | ForEach-Object -MemberName Name)
+        [pscustomobject]@{ Name=$siteName; DCs=$siteDcs; Subnets=$siteNets }
     }
     $snap.Sites = @($sites)
 
-    $linkProps = 'SitesIncluded', 'Cost', 'ReplicationFrequencyInMinutes'
+    $linkParams =
+    @{
+        Base   = "CN=Inter-Site Transports,CN=Sites,$cfgNc"
+        Filter = '(objectClass=siteLink)'
+        Props  = 'name', 'cost', 'replInterval', 'siteList'
+    }
     $links =
-    foreach ($l in Get-ADReplicationSiteLink @Params -Filter * -Properties $linkProps)
+    foreach ($l in Find-LdapEntry @ldap @linkParams)
     {
         [pscustomobject] `
         @{
-            Name  = $l.Name
-            Cost  = $l.Cost
-            Freq  = $l.ReplicationFrequencyInMinutes
-            Sites = @($l.SitesIncluded | ForEach-Object { Get-Rdn $_ 0 })
+            Name  = [string]$l.name
+            Cost  = $l.cost
+            Freq  = $l.replInterval
+            Sites = @($l.siteList | ForEach-Object { Get-Rdn $_ 0 })
         }
     }
     $snap.Links = @($links)
 
+    # Соединение лежит под NTDS Settings получателя, источник — в fromServer
     $conns =
-    foreach ($c in Get-ADReplicationConnection @Params -Filter *)
+    foreach ($c in Find-LdapEntry @ldap -Base "CN=Sites,$cfgNc" -Filter '(objectClass=nTDSConnection)' -Props fromServer)
     {
-        $from = Get-ServerHost $c.ReplicateFromDirectoryServer $srvMap
-        $to = Get-ServerHost $c.ReplicateToDirectoryServer $srvMap
+        $from = Get-ServerHost $c.fromServer $map.SrvMap
+        $to = Get-ServerHost (Get-Parent $c.Dn) $map.SrvMap
         [pscustomobject]@{ From=$from; To=$to }
     }
     $snap.Conns = @($conns)
-
     # Разделы приложений (DNS-зоны и свои): systemFlags с битом 4 — раздел не реплицируется в GC
     try
     {
         $partParams =
         @{
-            SearchBase  = "CN=Partitions,$cfgNc"
-            SearchScope = 'OneLevel'
-            Filter      = "objectClass -eq 'crossRef'"
-            Properties  = 'nCName', 'systemFlags', 'msDS-NC-Replica-Locations'
+            Base   = "CN=Partitions,$cfgNc"
+            Filter = '(objectClass=crossRef)'
+            Props  = 'nCName', 'systemFlags', 'msDS-NC-Replica-Locations'
+            Scope  = 'OneLevel'
         }
-        $parts =
-        foreach ($ref in Get-ADObject @Params @partParams)
+        $appParts =
+        foreach ($ref in Find-LdapEntry @ldap @partParams)
         {
             if (-not ([int]$ref.systemFlags -band 4)) { continue }
             $partName = ("$($ref.nCName)" -split ',' | ForEach-Object { $_ -replace '^DC=' }) -join '.'
-            $replicas = @($ref.'msDS-NC-Replica-Locations' | ForEach-Object { Get-ServerHost $_ $srvMap } | Sort-Object)
+            $replicas = @($ref.'msDS-NC-Replica-Locations' | ForEach-Object { Get-ServerHost $_ $map.SrvMap } | Sort-Object)
             [pscustomobject]@{ Name=$partName; Replicas=$replicas }
         }
-        $snap.Partitions = @($parts)
+        $snap.Partitions = @($appParts)
     }
     catch
     {
@@ -1076,76 +1542,54 @@ function Get-AdSnapshot
     }
 
     $pks = "CN=Public Key Services,CN=Services,$cfgNc"
-    $caProps = 'cACertificate', 'dNSHostName', 'certificateTemplates'
+    $caProps = 'name', 'cACertificate', 'dNSHostName', 'certificateTemplates'
     try
     {
-        $issuingParams =
-        @{
-            SearchBase  = "CN=Enrollment Services,$pks"
-            SearchScope = 'OneLevel'
-            Filter      = "objectClass -eq 'pKIEnrollmentService'"
-            Properties  = $caProps
-        }
-        $rootParams =
-        @{
-            SearchBase  = "CN=Certification Authorities,$pks"
-            SearchScope = 'OneLevel'
-            Filter      = "objectClass -eq 'certificationAuthority'"
-            Properties  = $caProps
-        }
-        $tplParams =
-        @{
-            SearchBase  = "CN=Certificate Templates,$pks"
-            SearchScope = 'OneLevel'
-            Filter      = "objectClass -eq 'pKICertificateTemplate'"
-        }
-        $issuing = @(Get-ADObject @Params @issuingParams | ForEach-Object { Get-CaInfo $_ 'issuing' })
+        $issuingParams = @{ Base="CN=Enrollment Services,$pks"; Filter='(objectClass=pKIEnrollmentService)'; Props=$caProps; Scope='OneLevel' }
+        $rootParams = @{ Base="CN=Certification Authorities,$pks"; Filter='(objectClass=certificationAuthority)'; Props=$caProps; Scope='OneLevel' }
+        $tplParams = @{ Base="CN=Certificate Templates,$pks"; Filter='(objectClass=pKICertificateTemplate)'; Scope='OneLevel' }
+        $issuing = @(Find-LdapEntry @ldap @issuingParams | ForEach-Object { Get-CaInfo $_ 'issuing' })
         $thumbs = @($issuing | ForEach-Object -MemberName Thumb)
         $subjects = @($issuing | ForEach-Object -MemberName Subject)
 
         # Корневой CA, который сам выдаёт сертификаты, есть в обоих контейнерах; на схеме он нужен один раз
-        $roots = @(Get-ADObject @Params @rootParams |
+        $roots = @(Find-LdapEntry @ldap @rootParams |
             ForEach-Object { Get-CaInfo $_ 'root' } |
             Where-Object { $thumbs -notcontains $_.Thumb -and $subjects -notcontains $_.Subject })
         $snap.Ca = $issuing + $roots
-        $snap.Templates = @(Get-ADObject @Params @tplParams).Count
+        $snap.Templates = @(Find-LdapEntry @ldap @tplParams).Count
     }
     catch
     {
         Write-Warning -Message "PKI: $($_.Exception.Message)"
     }
 
+    # Контейнера Exchange нет, если схема не расширена: поиск в нём падает, это не ошибка
     $org = $null
     try
     {
-        $orgParams =
-        @{
-            SearchBase  = "CN=Microsoft Exchange,CN=Services,$cfgNc"
-            SearchScope = 'OneLevel'
-            Filter      = "objectClass -eq 'msExchOrganizationContainer'"
-        }
-        $org = Get-ADObject @Params @orgParams | Select-Object -First 1
+        $orgParams = @{ Base="CN=Microsoft Exchange,CN=Services,$cfgNc"; Filter='(objectClass=msExchOrganizationContainer)'; Props='name'; Scope='OneLevel' }
+        $org = @(Find-LdapEntry @ldap @orgParams) | Select-Object -First 1
     }
     catch { }
     if ($org)
     {
         try
         {
-            $exParams = @{ SearchBase=$org.DistinguishedName } + $Params
             $exSchema = $null
             try
             {
-                $verDn = "CN=ms-Exch-Schema-Version-Pt,$schemaNc"
-                $exSchema = (Get-ADObject @Params -Identity $verDn -Properties rangeUpper).rangeUpper
+                $verDn = "CN=ms-Exch-Schema-Version-Pt,$($forest.Dse.Schema)"
+                $exSchema = @(Find-LdapEntry @ldap -Base $verDn -Scope Base -Props rangeUpper)[0].rangeUpper
             }
             catch { }
 
             $roleNames = @{ 2='MBX'; 4='CAS'; 16='UM'; 32='HUB'; 64='EDGE' }
             $srvProps =
-                'serialNumber', 'msExchServerSite', 'msExchMDBAvailabilityGroupLink',
+                'name', 'serialNumber', 'msExchServerSite', 'msExchMDBAvailabilityGroupLink',
                 'msExchCurrentServerRoles', 'networkAddress'
             $servers =
-            foreach ($exSrv in Get-ADObject @exParams -Filter "objectClass -eq 'msExchExchangeServer'" -Properties $srvProps)
+            foreach ($exSrv in Find-LdapEntry @ldap -Base $org.Dn -Filter '(objectClass=msExchExchangeServer)' -Props $srvProps)
             {
                 $mask = [int]$exSrv.msExchCurrentServerRoles
                 $fqdn = @($exSrv.networkAddress) | Where-Object { $_ -like 'ncacn_ip_tcp:*' } | Select-Object -First 1
@@ -1167,7 +1611,7 @@ function Get-AdSnapshot
 
                 [pscustomobject] `
                 @{
-                    Name    = $exSrv.Name
+                    Name    = [string]$exSrv.name
                     Fqdn    = "$fqdn" -replace '^ncacn_ip_tcp:'
                     Roles   = @($roles) -join ', '
                     Version = ConvertTo-ExVersion $serial
@@ -1176,13 +1620,13 @@ function Get-AdSnapshot
                 }
             }
 
-            $dags = @(Get-ADObject @exParams -Filter "objectClass -eq 'msExchMDBAvailabilityGroup'" | ForEach-Object -MemberName Name)
+            $dags = @(Find-LdapEntry @ldap -Base $org.Dn -Filter '(objectClass=msExchMDBAvailabilityGroup)' -Props name | ForEach-Object { [string]$_.name })
             $snap.Exchange =
             [pscustomobject] `
             @{
-                Org     = $org.Name
+                Org     = [string]$org.name
                 Schema  = $exSchema
-                Dbs     = @(Get-ADObject @exParams -Filter "objectClass -eq 'msExchPrivateMDB'").Count
+                Dbs     = @(Find-LdapEntry @ldap -Base $org.Dn -Filter '(objectClass=msExchPrivateMDB)').Count
                 Dags    = $dags
                 Servers = @($servers)
             }
@@ -1195,48 +1639,40 @@ function Get-AdSnapshot
 
     try
     {
-        $dhcpParams =
-        @{
-            SearchBase  = "CN=NetServices,CN=Services,$cfgNc"
-            SearchScope = 'OneLevel'
-            Filter      = "objectClass -eq 'dHCPClass'"
-        }
-        $snap.Dhcp = @(Get-ADObject @Params @dhcpParams |
-            Where-Object { $_.Name -ne 'DhcpRoot' } |
-            ForEach-Object -MemberName Name |
+        $dhcpParams = @{ Base="CN=NetServices,CN=Services,$cfgNc"; Filter='(objectClass=dHCPClass)'; Props='name'; Scope='OneLevel' }
+        $snap.Dhcp = @(Find-LdapEntry @ldap @dhcpParams |
+            ForEach-Object { [string]$_.name } |
+            Where-Object { $_ -ne 'DhcpRoot' } |
             Sort-Object)
     }
     catch { }
     Write-Progress -Activity 'ADAtlas: сбор данных' -Completed
 
-    # Опрос каждого DC: заодно видно, кто недоступен
+    # Опрос каждого DC: недоступен тот, кто не отвечает ни на 389, ни на 636. Ошибка чтения репликации — ещё
+    # не недоступность: RPC (порт 135) может быть закрыт или не хватает прав
     $i = 0
     foreach ($dc in $snap.DCs)
     {
         Write-Progress -Activity 'Опрос контроллеров' -Status $dc.Name -PercentComplete (100 * $i / $snap.DCs.Count)
         $i++
+        if (-not (Get-LdapPort $dc.Name))
+        {
+            $snap.Down.Add($dc.Name)
+            continue
+        }
+        if (-not (Test-TcpPort $dc.Name 135))
+        {
+            $snap.NoRepl.Add($dc.Name)
+            continue
+        }
         try
         {
-            $count = 0
-            foreach ($f in Get-ADReplicationFailure -Target $dc.Name @Cred)
-            {
-                $count += $f.FailureCount
-            }
+            $count = Get-ReplFailure $dc.Name $Cred
             if ($count) { $snap.Fail[$dc.Name] = $count }
         }
         catch
         {
-            # Ошибка чтения репликации — ещё не недоступность: RPC может быть закрыт или не хватает прав
-            # Недоступен тот DC, который не отвечает и по ADWS
-            try
-            {
-                [void](Get-ADRootDSE -Server $dc.Name @Cred)
-                $snap.NoRepl.Add($dc.Name)
-            }
-            catch
-            {
-                $snap.Down.Add($dc.Name)
-            }
+            $snap.NoRepl.Add($dc.Name)
         }
     }
     Write-Progress -Activity 'Опрос контроллеров' -Completed
@@ -3473,8 +3909,8 @@ document.querySelectorAll('button[data-all]').forEach(function (b) {
 # Функция собирает варианты сканирования: все домены леса, каждый домен и домены доверенных лесов
 function Get-ScanChoice
 {
-    param([hashtable]$Params, [hashtable]$Cred)
-    $forest = Get-ADForest @Params
+    param([string]$Server, [hashtable]$Cred)
+    $forest = Get-LdapForest $Server $Cred
     $domains = @($forest.Domains | Sort-Object -Property @{ e={$_ -ne $forest.RootDomain} }, @{ e={$_} })
     $choices = [System.Collections.Generic.List[object]]::new()
     $add =
@@ -3489,17 +3925,18 @@ function Get-ScanChoice
             Domains = $Domains
             Note    = $Note
             Forest  = $Forest
+            Index   = $choices.Count
         }
         $choices.Add($item)
     }
 
     # Пункт «Все домены леса» — только если доменов больше одного, иначе он повторяет единственный домен
     $local = "Лес $($forest.Name)"
-    if ($domains.Count -gt 1) { & $add $local ('Все домены леса ({0})' -f $domains.Count) $Params.Server @() '' $forest.Name }
+    if ($domains.Count -gt 1) { & $add $local ('Все домены леса ({0})' -f $domains.Count) $Server @() '' $forest.Name }
     foreach ($name in $domains)
     {
         $note = if ($name -eq $forest.RootDomain) { 'корень леса' } else { '' }
-        & $add $local $name $Params.Server @($name) $note
+        & $add $local $name $Server @($name) $note
     }
 
     # Доверия смотрим во всех доменах леса: внешнее доверие может быть у любого из них. В $seen — уже
@@ -3508,7 +3945,10 @@ function Get-ScanChoice
     foreach ($name in $domains)
     {
         $trusts = @()
-        try { $trusts = @(Get-ADTrust -Server $name @Cred -Filter * | Where-Object { -not $_.IntraForest }) }
+        try
+        {
+            $trusts = @(Get-LdapTrust -Server $name -Cred $Cred -Dn (ConvertTo-DomainDn $name) | Where-Object { -not $_.IntraForest })
+        }
         catch { Write-Warning -Message "Домен ${name}: доверия не прочитаны" }
         foreach ($t in $trusts)
         {
@@ -3517,7 +3957,7 @@ function Get-ScanChoice
             $seen[$target] = $true
 
             # Исходящее доверие: тот лес нам не доверяет, читать его можно только с его учётной записью
-            $note = if ("$($t.Direction)" -eq 'Outbound') { 'одностороннее, нужен -Credential из того леса' } else { '' }
+            $note = if ("$($t.Direction)" -eq 'Outbound') { 'одностороннее, нужна учётная запись того леса' } else { '' }
             if (-not $t.ForestTransitive)
             {
                 & $add 'Внешние доверия' $target $target @($target) $note
@@ -3525,7 +3965,7 @@ function Get-ScanChoice
             }
             try
             {
-                $other = Get-ADForest -Server $target @Cred
+                $other = Get-LdapForest $target $Cred
                 $otherGroup = "Доверенный лес $($other.Name)"
                 $otherDomains = @($other.Domains | Sort-Object -Property @{ e={$_ -ne $other.RootDomain} }, @{ e={$_} })
                 if ($otherDomains.Count -gt 1)
@@ -3596,10 +4036,13 @@ function Format-MenuLine
     $sb.ToString()
 }
 
-# Функция показывает меню выбора стрелками и возвращает выбранный пункт или $null, если нажат Esc
+# Функция показывает меню выбора стрелками и возвращает выбранный пункт или $null: Esc или пункт «Выход».
+# Меню рисуется на отдельном экране консоли, каждый кадр с левого верхнего угла: вывод сбора и прокрутка
+# его не сдвигают, а после выхода из меню возвращается обычный экран с прежним выводом.
+# $Done — время готовых отчётов по номерам пунктов, $Status — строка под заголовком
 function Show-ScanMenu
 {
-    param([object[]]$Choices)
+    param([object[]]$Choices, [int]$Start = 0, [hashtable]$Done = @{}, [string]$Status = '')
     $e = [char]27
     $width = 100
     $height = 30
@@ -3610,7 +4053,8 @@ function Show-ScanMenu
     }
     catch { }
 
-    # Строки меню: заголовок группы (номер -1) и её пункты
+    # Строки меню: заголовок группы (номер -1) и её пункты; последний пункт — выход
+    $exit = $Choices.Count
     $rows = [System.Collections.Generic.List[object]]::new()
     $group = $null
     for ($i = 0; $i -lt $Choices.Count; $i++)
@@ -3622,26 +4066,29 @@ function Show-ScanMenu
         }
         $rows.Add(@($i, ''))
     }
-    $view = [math]::Max(4, [math]::Min($rows.Count, $height - 10))
+    $rows.Add(@(-1, ''))
+    $rows.Add(@($exit, ''))
+
+    # Кроме пунктов на экране: пустая строка, рамка из трёх строк, статус, «ещё» сверху и снизу, подсказка
+    $view = [math]::Max(4, [math]::Min($rows.Count, $height - 9))
 
     # Колонки: полоса выбора одной ширины у всех пунктов, пояснения начинаются с одного места
     $titleW = ($Choices | ForEach-Object { "$($_.Title)".Length } | Measure-Object -Maximum).Maximum
     $titleW = [math]::Min($titleW, [math]::Max(10, $width - 30))
 
-    # Цвета SGR: 96 — голубой, 97 — белый, 37 — серый, 90 — тёмно-серый, 30;106 — чёрный на голубом
+    # Цвета SGR: 96 — голубой, 97 — белый, 37 — серый, 90 — тёмно-серый, 32 — зелёный, 30;106 — чёрный на голубом
     $title = 'ADAtlas · что сканировать?'
     $line = '─' * ($title.Length + 4)
     $head =
+        (Format-MenuLine 0 @(, @('', '0')) $width),
         (Format-MenuLine 2 @(, @("┌$line┐", '36')) $width),
         (Format-MenuLine 2 @(@('│  ', '36'), @($title, '97'), @('  │', '36')) $width),
-        (Format-MenuLine 2 @(, @("└$line┘", '36')) $width)
-    Write-Host -Object ''
-    Write-Host -Object ($head -join "`n")
+        (Format-MenuLine 2 @(, @("└$line┘", '36')) $width),
+        (Format-MenuLine 2 @(, @($Status, '32')) $width)
 
-    $sel = 0
+    $sel = [math]::Max(0, [math]::Min($Start, $exit))
     $first = 0
-    $drawn = 0
-    Write-Host -Object "$e[?25l" -NoNewline
+    Write-Host -Object "$e[?1049h$e[?25l" -NoNewline
     try
     {
         while ($true)
@@ -3657,6 +4104,7 @@ function Show-ScanMenu
             if ($at -eq $first -and $first -gt 0 -and $rows[$first - 1][0] -eq -1) { $first-- }
 
             $lines = [System.Collections.Generic.List[string]]::new()
+            $lines.AddRange([string[]]$head)
             $above = if ($first -gt 0) { "↑ ещё $first" } else { '' }
             $lines.Add((Format-MenuLine 4 @(, @($above, '90')) $width))
             for ($r = $first; $r -lt $first + $view; $r++)
@@ -3667,11 +4115,20 @@ function Show-ScanMenu
                     $lines.Add((Format-MenuLine 2 @(, @($text, '96')) $width))
                     continue
                 }
-                $c = $Choices[$num]
-                $name = (Get-Short $c.Title $titleW).PadRight($titleW)
-                $note = if ($c.Note) { "  $($c.Note)" } else { '' }
-                if ($num -eq $sel) { $parts = @("  ► $name ", '30;106'), @($note, '37') }
-                else { $parts = @("    $name ", '37'), @($note, '90') }
+                if ($num -eq $exit)
+                {
+                    $name = 'Выход'.PadRight($titleW)
+                    $note = @('', '90')
+                }
+                else
+                {
+                    $c = $Choices[$num]
+                    $name = (Get-Short $c.Title $titleW).PadRight($titleW)
+                    $note = @("  $($c.Note)", '90')
+                    if ($Done.ContainsKey($num)) { $note = @(('  ✓ отчёт {0}{1}' -f $Done[$num], $(if ($c.Note) { " · $($c.Note)" } else { '' })), '32') }
+                }
+                if ($num -eq $sel) { $parts = @("  ► $name ", '30;106'), $note }
+                else { $parts = @("    $name ", '37'), $note }
                 $lines.Add((Format-MenuLine 2 $parts $width))
             }
             $rest = $rows.Count - $first - $view
@@ -3682,20 +4139,22 @@ function Show-ScanMenu
                 @(' сканировать   ', '90'), @('Esc', '97'), @(' выход', '90')
             $lines.Add((Format-MenuLine 2 $help $width))
 
-            # Перерисовка поверх прежнего меню: курсор поднимается на столько строк, сколько их было
-            $up = if ($drawn) { '{0}[{1}F' -f $e, $drawn } else { '' }
-            Write-Host -Object ('{0}{1}' -f $up, ($lines -join "`n"))
-            $drawn = $lines.Count
+            # Кадр целиком с верхнего угла, остаток экрана стирается: меню не съезжает и не оставляет хвостов
+            Write-Host -Object ('{0}[H{1}{0}[J' -f $e, ($lines -join "`n")) -NoNewline
 
             $key = Read-MenuKey
-            if ($key -eq 'Enter') { return $Choices[$sel] }
             if ($key -eq 'Escape') { return }
-            $sel = Get-MenuMove $sel $key $Choices.Count
+            if ($key -eq 'Enter')
+            {
+                if ($sel -eq $exit) { return }
+                return $Choices[$sel]
+            }
+            $sel = Get-MenuMove $sel $key ($exit + 1)
         }
     }
     finally
     {
-        Write-Host -Object "$e[?25h" -NoNewline
+        Write-Host -Object "$e[?25h$e[?1049l" -NoNewline
     }
 }
 
@@ -3704,120 +4163,292 @@ function Get-PickScope
 {
     param($Pick)
     if ($Pick.Domains.Count) { return $Pick }
-    [pscustomobject]@{ Title="все домены леса $($Pick.Forest)"; Server=$Pick.Server; Domains=@() }
+    [pscustomobject]@{ Title="все домены леса $($Pick.Forest)"; Server=$Pick.Server; Domains=@(); Index=$Pick.Index }
 }
 
-# Функция определяет, что сканировать: по -Domain, а без него спрашивает пользователя
+# Функция определяет, что сканировать: по -Domain, а без него спрашивает пользователя. $Choices — готовый
+# список пунктов, чтобы при повторном выборе не читать доверия заново; $Start, $Done и $Status — для меню
 function Select-ScanScope
 {
-    param([hashtable]$Params, [hashtable]$Cred, [string]$Domain)
-    $forestName = (Get-ADForest @Params).Name
-    $all = Get-PickScope ([pscustomobject]@{ Server=$Params.Server; Domains=@(); Forest=$forestName })
+    param(
+        [string]$Server, [hashtable]$Cred, [string]$Domain, [object[]]$Choices,
+        [int]$Start = 0, [hashtable]$Done = @{}, [string]$Status = ''
+    )
+    $forestName = (Get-LdapForest $Server $Cred).Name
+    $all = Get-PickScope ([pscustomobject]@{ Server=$Server; Domains=@(); Forest=$forestName; Index=-1 })
     if ($Domain -eq '*') { return $all }
 
-    $choices = @(Get-ScanChoice -Params $Params -Cred $Cred)
+    $list = if ($Choices) { $Choices } else { @(Get-ScanChoice -Server $Server -Cred $Cred) }
+    $list = @($list)
     if ($Domain)
     {
-        $found = @($choices | Where-Object { $_.Domains.Count -and $_.Title -eq $Domain })
+        $found = @($list | Where-Object { $_.Domains.Count -and $_.Title -eq $Domain })
         if ($found.Count) { return $found[0] }
 
         # Домена нет в списке: читаем его лес напрямую по имени
-        return [pscustomobject]@{ Title=$Domain; Server=$Domain; Domains=@($Domain) }
+        return [pscustomobject]@{ Title=$Domain; Server=$Domain; Domains=@($Domain); Index=-1 }
     }
 
     # Выбирать не из чего или запуск без консоли — берём весь лес
-    if ($choices.Count -le 1 -or -not [Environment]::UserInteractive) { return $all }
+    if ($list.Count -le 1 -or -not [Environment]::UserInteractive) { return $all }
 
     # Стрелками — в обычной консоли; в ISE и при перенаправленном вводе — по номеру
     if (Test-MenuKeys)
     {
-        $pick = Show-ScanMenu $choices
+        $pick = Show-ScanMenu $list $Start $Done $Status
         if ($null -eq $pick) { return }
         return Get-PickScope $pick
     }
 
+    if ($Status) { Write-Host -Object $Status -ForegroundColor Green }
     $group = ''
-    for ($i = 0; $i -lt $choices.Count; $i++)
+    for ($i = 0; $i -lt $list.Count; $i++)
     {
-        $c = $choices[$i]
+        $c = $list[$i]
         if ($c.Group -ne $group)
         {
             $group = $c.Group
             Write-Host -Object $group -ForegroundColor Cyan
         }
         $note = if ($c.Note) { " · $($c.Note)" } else { '' }
-        Write-Host -Object ('  [{0}] {1}{2}' -f $i, $c.Title, $note)
+        $mark = if ($Done.ContainsKey($i)) { " · ✓ отчёт $($Done[$i])" } else { '' }
+        Write-Host -Object ('  [{0}] {1}{2}{3}' -f $i, $c.Title, $note, $mark)
     }
     while ($true)
     {
-        $answer = Read-Host -Prompt 'Номер (Enter — все домены леса)'
-        if (-not $answer) { return $all }
+        $answer = Read-Host -Prompt 'Номер (Enter — выход)'
+        if (-not $answer) { return }
         $n = 0
-        if ([int]::TryParse($answer, [ref]$n) -and $n -ge 0 -and $n -lt $choices.Count)
+        if ([int]::TryParse($answer, [ref]$n) -and $n -ge 0 -and $n -lt $list.Count)
         {
-            return Get-PickScope $choices[$n]
+            return Get-PickScope $list[$n]
         }
-        Write-Host -Object "Нужен номер от 0 до $($choices.Count - 1)" -ForegroundColor Yellow
+        Write-Host -Object "Нужен номер от 0 до $($list.Count - 1)" -ForegroundColor Yellow
     }
 }
 
 #endregion Выбор домена
 
-#region Main
+#region Запуск
 
-if (-not (Get-Module -ListAvailable -Name ActiveDirectory))
+# Функция спрашивает логин и пароль в консоли. Окно Get-Credential в Windows PowerShell открывается
+# позади консоли и выглядит как зависание. Пустой логин — отказ, ответ $null
+function Read-AdCredential
 {
-    $IsClient = (Get-CimInstance -ClassName Win32_OperatingSystem).ProductType -eq 1
-    $InstallCmd = 'Install-WindowsFeature RSAT-AD-PowerShell'
-    if ($IsClient) { $InstallCmd = 'Add-WindowsCapability -Online -Name ''Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0''' }
-    Write-Host -Object 'Нет модуля ActiveDirectory (RSAT). Сам скрипт ничего не ставит; установка от администратора:' -ForegroundColor Red
-    Write-Host -Object $InstallCmd -ForegroundColor Yellow
-
-    # При запуске двойным щелчком или «Выполнить с помощью PowerShell» окно закрылось бы раньше, чем сообщение прочитают
-    if ([Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost' -and -not [Console]::IsInputRedirected)
-    {
-        Write-Host -Object 'Нажмите любую клавишу, чтобы закрыть окно'
-        [void][Console]::ReadKey($true)
-    }
-    exit 1
+    param([string]$Server)
+    $name = Read-Host -Prompt "Логин для $Server (ДОМЕН\логин или логин@домен, Enter — отмена)"
+    if (-not $name) { return }
+    $pass = Read-Host -Prompt 'Пароль' -AsSecureString
+    [pscredential]::new($name, $pass)
 }
-Import-Module -Name ActiveDirectory
+
+# Функция проверяет логин и пароль на контроллере: $true — верны, $false — неверны, $null — проверить не удалось
+function Test-AdPassword
+{
+    param([string]$Server, [pscredential]$Credential)
+    $ctx = $null
+    try
+    {
+        # Сборка входит в .NET Framework, но Windows PowerShell сам её не загружает
+        Add-Type -AssemblyName System.DirectoryServices.AccountManagement
+        $ctx = [System.DirectoryServices.AccountManagement.PrincipalContext]::new('Domain', $Server)
+        $ctx.ValidateCredentials($Credential.UserName, $Credential.GetNetworkCredential().Password)
+    }
+    catch { $null }
+    finally
+    {
+        if ($ctx) { $ctx.Dispose() }
+    }
+}
+
+# Функция проверяет доступ к лесу через сервер: читает конфигурацию леса и заголовок домена сервера
+# (конфигурацию бывает видно и без прав на домен). Без ошибки — доступ есть
+function Test-AdAccess
+{
+    param([string]$Server, [hashtable]$Cred)
+    $dse = (Get-LdapForest $Server $Cred).Dse
+    [void](Find-LdapEntry -Server $Server -Cred $Cred -Base $dse.DefaultNc -Scope Base -Props 'name')
+}
+
+# Функция возвращает учётные данные, с которыми сервер отдаёт данные: сначала переданные, затем уже введённые
+# за этот запуск, и только потом спрашивает, до трёх попыток. Введённый пароль сначала проверяется на DC.
+# Пустая таблица в ответе — текущая учётная запись, $null — доступа нет
+function Request-AdAccess
+{
+    param([string]$Server, [hashtable]$Cred)
+    $known = @(, $Cred) + @($KnownCred | Where-Object { $_ -ne $Cred })
+    $msg = ''
+    foreach ($c in $known)
+    {
+        try
+        {
+            Test-AdAccess $Server $c
+            return $c
+        }
+        catch { $msg = $_.Exception.Message.Trim() }
+    }
+
+    # Закрытые порты учётными данными не исправить; без консоли спросить некого
+    if (-not (Get-LdapPort $Server) -or -not [Environment]::UserInteractive)
+    {
+        Write-Host -Object "Нет доступа к ${Server}: $msg" -ForegroundColor Red
+        return
+    }
+    Write-Warning -Message "Нет доступа к ${Server}: $msg"
+    for ($try = 1; $try -le 3; $try++)
+    {
+        $user = Read-AdCredential $Server
+        if (-not $user)
+        {
+            Write-Host -Object 'Учётные данные не введены' -ForegroundColor Yellow
+            return
+        }
+        if ($false -eq (Test-AdPassword $Server $user))
+        {
+            Write-Host -Object "Неверный логин или пароль: $($user.UserName)" -ForegroundColor Red
+            continue
+        }
+        $c = @{ Credential=$user }
+        try
+        {
+            Test-AdAccess $Server $c
+            $KnownCred.Add($c)
+            return $c
+        }
+        catch
+        {
+            Write-Host -Object ('Нет доступа к {0} под {1}: {2}' -f $Server, $user.UserName, $_.Exception.Message.Trim()) -ForegroundColor Red
+        }
+    }
+}
+
+# Функция возвращает учётные данные для сервера области: уже проверенные или после Request-AdAccess
+function Get-ScopeCred
+{
+    param($Scope, [hashtable]$Cred)
+    $key = "$($Scope.Server)".ToLower()
+    if (-not $CredFor.ContainsKey($key)) { $CredFor[$key] = Request-AdAccess $Scope.Server $Cred }
+    $CredFor[$key]
+}
+
+# Функция собирает выбранную область и сохраняет отчёт: папка с index.html и data.json. Возвращает путь к index.html
+function New-AtlasReport
+{
+    param($Scope, [hashtable]$Cred)
+    Write-Host -Object "Собираю данные: $($Scope.Title)" -ForegroundColor Cyan
+    $snap = Get-AdSnapshot -Server $Scope.Server -Cred $Cred -Only $Scope.Domains
+
+    # Ни один домен не прочитан: отчёт был бы пустым
+    if (-not @($snap.Domains).Count -and $snap.Skipped.Count)
+    {
+        throw ('Ни один домен не прочитан. {0}' -f ($snap.Skipped -join '; ').Trim())
+    }
+
+    # В имени папки — лес или выбранный домен, чтобы отчёты разных доменов не путались
+    $label = $snap.Forest
+    if (@($Scope.Domains).Count) { $label = $Scope.Domains[0] }
+    $runName = '{0}_{1}' -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'), $label
+
+    # Полный путь нужен методам .NET: относительный -OutDir они считали бы от другой папки
+    $runDir   = (New-Item -ItemType Directory -Path (Join-Path -Path $OutDir -ChildPath $runName) -Force).FullName
+    $jsonPath = Join-Path -Path $runDir -ChildPath 'data.json'
+    $htmlPath = Join-Path -Path $runDir -ChildPath 'index.html'
+
+    # Set-Content -Encoding UTF8 в PowerShell 5.1 пишет BOM, а строгие разборщики JSON на нём спотыкаются
+    [System.IO.File]::WriteAllText($jsonPath, ($snap | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+    New-SummaryHtml $snap | Set-Content -Path $htmlPath -Encoding UTF8
+    Write-Host -Object "Готово: $htmlPath" -ForegroundColor Green
+
+    # На сервере без браузера или в планировщике открыть отчёт нечем: это не ошибка, отчёт уже сохранён
+    if ([Environment]::UserInteractive)
+    {
+        try { Invoke-Item -Path $htmlPath }
+        catch { Write-Warning -Message "Отчёт не открылся: $($_.Exception.Message)" }
+    }
+    $htmlPath
+}
+
+#endregion Запуск
+
+#region Main
 
 $AdCred = @{}
 if ($Credential) { $AdCred.Credential = $Credential }
-if (-not $Target) { $Target = [string](Get-ADDomainController -Discover -Service PrimaryDC).HostName }
+
+# Без -Target сбор идёт с PDC домена этого компьютера, а вне домена — с DC, найденного через DNS
+if (-not $Target)
+{
+    $Target = Find-AdTarget $Domain
+    if (-not $Target)
+    {
+        Write-Host -Object 'Контроллер домена не найден ни в домене компьютера, ни через DNS: укажите -Target или -Domain' -ForegroundColor Red
+        exit 1
+    }
+}
 Write-Host -Object "Контроллер: $Target" -ForegroundColor Cyan
 
-$Scope = Select-ScanScope -Params (@{ Server=$Target } + $AdCred) -Cred $AdCred -Domain $Domain
-if (-not $Scope)
+# По IP-адресу Kerberos невозможен, вход пойдёт через NTLM
+$ip = $null
+if ([System.Net.IPAddress]::TryParse($Target, [ref]$ip))
 {
-    Write-Host -Object 'Выход без сбора данных' -ForegroundColor Yellow
+    Write-Warning -Message 'В -Target указан IP-адрес: вход будет по NTLM, для Kerberos укажите DNS-имя контроллера'
+}
+
+# Первый опрос: лес найденного контроллера. Нет доступа — запрос учётных данных, данные пришли — без вопросов
+$AdCred = Request-AdAccess $Target $AdCred
+if ($null -eq $AdCred) { exit 1 }
+
+# Учётные данные по серверу выбранной области: для доверенного леса они могут быть свои
+$CredFor = @{ $Target.ToLower()=$AdCred }
+
+$Choices = @()
+if (-not $Domain -and [Environment]::UserInteractive) { $Choices = @(Get-ScanChoice -Server $Target -Cred $AdCred) }
+
+# Один прогон: по -Domain, без консоли или когда выбирать не из чего
+if ($Choices.Count -le 1)
+{
+    $Scope = Select-ScanScope -Server $Target -Cred $AdCred -Domain $Domain -Choices $Choices
+    $ScopeCred = Get-ScopeCred $Scope $AdCred
+    if ($null -eq $ScopeCred) { exit 1 }
+    try { [void](New-AtlasReport $Scope $ScopeCred) }
+    catch
+    {
+        Write-Host -Object ('{0}: {1}' -f $Scope.Title, $_.Exception.Message) -ForegroundColor Red
+        exit 1
+    }
     return
 }
-Write-Host -Object "Собираю данные: $($Scope.Title)" -ForegroundColor Cyan
-$Snap = Get-AdSnapshot -Params (@{ Server=$Scope.Server } + $AdCred) -Cred $AdCred -Only $Scope.Domains
 
-# В имени папки — лес или выбранный домен, чтобы отчёты разных доменов не путались
-$Label = $Snap.Forest
-if (@($Scope.Domains).Count) { $Label = $Scope.Domains[0] }
-$RunName  = '{0}_{1}' -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'), $Label
-
-# Полный путь нужен методам .NET: относительный -OutDir они считали бы от другой папки
-$RunDir   = (New-Item -ItemType Directory -Path (Join-Path -Path $OutDir -ChildPath $RunName) -Force).FullName
-$JsonPath = Join-Path -Path $RunDir -ChildPath 'data.json'
-$HtmlPath = Join-Path -Path $RunDir -ChildPath 'index.html'
-
-# Set-Content -Encoding UTF8 в PowerShell 5.1 пишет BOM, а строгие разборщики JSON на нём спотыкаются
-[System.IO.File]::WriteAllText($JsonPath, ($Snap | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
-New-SummaryHtml $Snap | Set-Content -Path $HtmlPath -Encoding UTF8
-
-Write-Host -Object "Готово: $HtmlPath" -ForegroundColor Green
-
-# На сервере без браузера или в планировщике открыть отчёт нечем: это не ошибка, отчёт уже сохранён
-if ([Environment]::UserInteractive)
+# Меню по кругу: после отчёта снова выбор, курсор на следующем пункте, готовые пункты отмечены
+$Done   = @{}
+$Start  = 0
+$Status = ''
+while ($true)
 {
-    try { Invoke-Item -Path $HtmlPath }
-    catch { Write-Warning -Message "Отчёт не открылся: $($_.Exception.Message)" }
+    $Scope = Select-ScanScope -Server $Target -Cred $AdCred -Choices $Choices -Start $Start -Done $Done -Status $Status
+    if (-not $Scope) { break }
+    $Start = [math]::Min($Scope.Index + 1, $Choices.Count - 1)
+
+    # Сервер другого леса впервые: проверка доступа, без доступа — запрос учётных данных
+    $ScopeCred = Get-ScopeCred $Scope $AdCred
+    if ($null -eq $ScopeCred)
+    {
+        $CredFor.Remove("$($Scope.Server)".ToLower())
+        $Status = 'Нет доступа: {0}' -f $Scope.Title
+        continue
+    }
+    try
+    {
+        $HtmlPath = New-AtlasReport $Scope $ScopeCred
+        $Done[$Scope.Index] = Get-Date -Format 'HH:mm'
+        $Status = "Последний отчёт: $HtmlPath"
+    }
+    catch
+    {
+        Write-Warning -Message ('{0}: {1}' -f $Scope.Title, $_.Exception.Message)
+        $Status = 'Ошибка, {0}: {1}' -f $Scope.Title, $_.Exception.Message
+    }
 }
+Write-Host -Object 'Выход' -ForegroundColor Yellow
 
 #endregion Main

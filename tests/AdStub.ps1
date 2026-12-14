@@ -1,8 +1,9 @@
 ﻿<#
     .SYNOPSIS
-        Заглушки командлетов модуля ActiveDirectory для тестов
+        Заглушки чтения AD по LDAP для тестов
     .DESCRIPTION
-        Подменяют командлеты одноимёнными функциями: функции в PowerShell важнее командлетов.
+        Перекрывают функции скрипта, которые ходят в сеть: Find-LdapEntry, Get-LdapRootDse, Get-ReplFailure
+        и Resolve-Ipv4. Загружаются после скрипта, поэтому одноимённые функции заглушек важнее.
         Отвечают из модели леса, которую строит Set-StubForest по описанию компании: Small или Big.
         Снимок затем собирает настоящий Get-AdSnapshot, поэтому новые поля отчёта в тестах дописывать не нужно.
 
@@ -15,8 +16,8 @@
         Название:       AdStub.ps1
         Автор:          Vibe Coder
         Организация:
-        Изменен:        10.12.2026
-        Версия:         2.3.0
+        Изменен:        14.12.2026
+        Версия:         3.0.0
     ===========================================================================
 #>
 
@@ -555,7 +556,7 @@ function Add-StubComputers
         $Domain.Comps.Add($computer)
     }
 
-    # Управляемые учётки служб: Get-ADComputer без фильтра вернул бы их вместе с компьютерами
+    # Управляемые учётки служб: поиск по классу computer без фильтра вернул бы их вместе с компьютерами
     foreach ($svc in 'gmsa-sql', 'gmsa-web')
     {
         $gmsa =
@@ -850,83 +851,8 @@ function Set-StubForest
 
 #region Лес и домены
 
-# Заглушка Get-ADForest: текущий лес модели или доверенный лес из описания
-function Get-ADForest
-{
-    param($Server, $Credential)
-    $m = $StubModel
-    foreach ($name in $m.Forests.Keys)
-    {
-        if ($Server -eq $name -or $Server -like "*.$name")
-        {
-            return New-Stub @{ Name=$name; RootDomain=$name; Domains=@($m.Forests[$name]) }
-        }
-    }
-    [void](Get-StubDomain $Server)
-
-    $root = $m.Domains[$m.Forest]
-    $forest =
-    @{
-        Name               = $m.Forest
-        ForestMode         = 'Windows2016Forest'
-        RootDomain         = $m.Forest
-        SchemaMaster       = $root.Dcs[0].Host
-        DomainNamingMaster = $root.Dcs[0].Host
-        Domains            = @($m.Domains.Keys)
-    }
-    New-Stub $forest
-}
-
-# Заглушка Get-ADRootDSE
-function Get-ADRootDSE
-{
-    param($Server, $Credential)
-
-    # Недоступный DC не отвечает и по ADWS
-    $dc = @($StubModel.Dcs | Where-Object { $_.Host -eq $Server })
-    if ($dc.Count -and $StubModel.Down -contains $dc[0].Orig) { throw "Сервер $Server не отвечает" }
-    $cfg = 'CN=Configuration,{0}' -f (Get-StubDn $StubModel.Forest)
-    New-Stub @{ configurationNamingContext=$cfg; schemaNamingContext="CN=Schema,$cfg" }
-}
-
-# Заглушка Get-ADOptionalFeature: корзина AD по описанию компании
-function Get-ADOptionalFeature
-{
-    param($Server, $Credential, $Filter)
-    $scopes = if ($StubModel.RecycleBin) { @('CN=Partitions') } else { @() }
-    New-Stub @{ EnabledScopes=$scopes }
-}
-
-# Заглушка Get-ADDomain
-function Get-ADDomain
-{
-    param($Server, $Credential)
-    $d = Get-StubDomain $Server
-    $pdc = if ($d.Dcs.Count) { $d.Dcs[0].Host } else { $null }
-    $domain =
-    @{
-        DNSRoot              = $d.Name
-        NetBIOSName          = $d.NetBios
-        DistinguishedName    = $d.Dn
-        DomainMode           = 'Windows2016Domain'
-        ParentDomain         = $d.Parent
-        PDCEmulator          = $pdc
-        RIDMaster            = $pdc
-        InfrastructureMaster = $pdc
-        DomainSID            = $d.Sid
-    }
-    New-Stub $domain
-}
-
-# Заглушка Get-ADDefaultDomainPasswordPolicy
-function Get-ADDefaultDomainPasswordPolicy
-{
-    param($Server, $Credential)
-    New-Stub @{ MinPasswordLength=12; LockoutThreshold=10 }
-}
-
-# Заглушка Get-ADTrust; в доменах из NoTrusts доверия не читаются: так проверяется сбой посреди сбора домена
-function Get-ADTrust
+# Функция возвращает доверия домена; в доменах из NoTrusts они не читаются: так проверяется сбой посреди сбора домена
+function Get-StubTrust
 {
     param($Server, $Credential, $Filter)
     $d = Get-StubDomain $Server
@@ -958,42 +884,8 @@ function Get-ADTrust
 
 #region Объекты
 
-# Заглушка Get-ADUser: все учётки домена или krbtgt
-function Get-ADUser
-{
-    param($Server, $Credential, $Identity, $Filter, $LDAPFilter, $Properties)
-    $d = Get-StubDomain $Server
-    if ($Identity) { return New-Stub @{ PasswordLastSet=(Get-Date).AddDays(-200) } }
-    $d.Users
-}
-
-# Заглушка Get-ADComputer
-function Get-ADComputer
-{
-    param($Server, $Credential, $Filter, $LDAPFilter, $Properties)
-    $comps = (Get-StubDomain $Server).Comps
-    if ($LDAPFilter -like '*!(objectClass=msDS-GroupManagedServiceAccount)*') { $comps = $comps | Where-Object { $_.objectClass -eq 'computer' } }
-    $comps
-}
-
-# Заглушка Get-ADGroup: все группы домена или группа по SID
-function Get-ADGroup
-{
-    param($Server, $Credential, $Filter, $Identity)
-    $d = Get-StubDomain $Server
-    if ($Identity)
-    {
-        if (-not $d.Priv.ContainsKey($Identity)) { throw "Группа $Identity не найдена" }
-        return New-Stub @{ DistinguishedName=$d.Priv[$Identity] }
-    }
-    foreach ($g in $d.Groups)
-    {
-        New-Stub @{ DistinguishedName=$g }
-    }
-}
-
-# Заглушка Get-ADOrganizationalUnit
-function Get-ADOrganizationalUnit
+# Функция возвращает OU домена с их gPLink
+function Get-StubOu
 {
     param($Server, $Credential, $Filter, $Properties)
     $d = Get-StubDomain $Server
@@ -1001,28 +893,6 @@ function Get-ADOrganizationalUnit
     {
         $gpLink = if ($d.Links.ContainsKey($o.Dn)) { $d.Links[$o.Dn] -join '' } else { $null }
         New-Stub @{ DistinguishedName=$o.Dn; Name=$o.Name; gPLink=$gpLink; gPOptions=$o.Options }
-    }
-}
-
-# Заглушка Get-ADDomainController
-function Get-ADDomainController
-{
-    param($Server, $Credential, $Filter, [switch]$Discover, $Service)
-    $d = Get-StubDomain $Server
-    foreach ($dc in $d.Dcs)
-    {
-        $item =
-        @{
-            HostName               = $dc.Host
-            Name                   = $dc.Short
-            Site                   = $dc.Site
-            OperatingSystem        = $dc.OS
-            OperatingSystemVersion = Get-StubOsVersion $dc.OS
-            IPv4Address            = $dc.IP
-            IsGlobalCatalog        = $dc.GC
-            IsReadOnly             = $dc.RODC
-        }
-        New-Stub $item
     }
 }
 
@@ -1037,8 +907,8 @@ function Get-StubNtds
     'CN=NTDS Settings,CN={0},CN=Servers,CN={1},CN=Sites,CN=Configuration,{2}' -f $Dc.Short, $Dc.Site, (Get-StubDn $StubModel.Forest)
 }
 
-# Заглушка Get-ADReplicationSubnet
-function Get-ADReplicationSubnet
+# Функция возвращает подсети с DN их сайта
+function Get-StubSubnet
 {
     param($Server, $Credential, $Filter)
     $cfg = 'CN=Configuration,{0}' -f (Get-StubDn $StubModel.Forest)
@@ -1049,8 +919,8 @@ function Get-ADReplicationSubnet
     }
 }
 
-# Заглушка Get-ADReplicationSiteLink
-function Get-ADReplicationSiteLink
+# Функция возвращает связи сайтов с DN входящих сайтов
+function Get-StubSiteLink
 {
     param($Server, $Credential, $Filter, $Properties)
     $cfg = 'CN=Configuration,{0}' -f (Get-StubDn $StubModel.Forest)
@@ -1061,25 +931,14 @@ function Get-ADReplicationSiteLink
     }
 }
 
-# Заглушка Get-ADReplicationConnection: From — NTDS Settings, To — сервер, как отдаёт настоящий командлет
-function Get-ADReplicationConnection
+# Заглушка Get-ReplFailure: недоступные DC, DC без прав на чтение репликации и DC с ошибками
+function Get-ReplFailure
 {
-    param($Server, $Credential, $Filter)
-    foreach ($c in $StubModel.Conns)
-    {
-        $to = (Get-StubNtds $c[1]) -replace '^CN=NTDS Settings,'
-        New-Stub @{ ReplicateFromDirectoryServer=(Get-StubNtds $c[0]); ReplicateToDirectoryServer=$to }
-    }
-}
-
-# Заглушка Get-ADReplicationFailure: недоступные DC и DC с ошибками
-function Get-ADReplicationFailure
-{
-    param($Target, $Credential)
-    $dc = Get-StubDc $Target
+    param([string]$Server, [hashtable]$Cred)
+    $dc = Get-StubDc $Server
     if ($StubModel.Down -contains $dc.Orig) { throw 'Сервер RPC недоступен' }
     if ($StubModel.NoRepl -contains $dc.Orig) { throw 'Отказано в доступе' }
-    if ($StubModel.Fail.ContainsKey($dc.Orig)) { New-Stub @{ FailureCount=$StubModel.Fail[$dc.Orig] } }
+    if ($StubModel.Fail.ContainsKey($dc.Orig)) { $StubModel.Fail[$dc.Orig] } else { 0 }
 }
 
 # Функция возвращает DC модели по DNS-имени
@@ -1091,7 +950,7 @@ function Get-StubDc
 
 #endregion Репликация
 
-#region Get-ADObject
+#region Поиск в модели
 
 # Функция отвечает на поиск в контейнере: сайты, GPO, разделы, PKI, Exchange, SCCM, DHCP
 function Get-StubSearch
@@ -1215,47 +1074,309 @@ function Get-StubSearch
     }
 }
 
-# Заглушка Get-ADObject: поиск в контейнерах, служебные объекты конфигурации, объекты групп и корни доменов
-function Get-ADObject
+# Функция ищет в домене группу по SID или учётки по основной группе (primaryGroupID)
+function Get-StubObject
 {
-    param($Server, $Credential, $Identity, $Filter, $Properties, $SearchBase, $SearchScope, $LDAPFilter)
+    param([string]$Server, [string]$Filter)
     $m = $StubModel
-    if ($SearchBase) { return Get-StubSearch $SearchBase $Filter }
-    if ($Identity -like 'CN=Schema,*') { return New-Stub @{ objectVersion=88 } }
-    if ($Identity -like 'CN=Directory Service,*') { return New-Stub @{ tombstoneLifetime=180 } }
-    if ($Identity -like 'CN=ms-Exch-Schema*')
-    {
-        if (-not $m.Exchange) { throw 'Схема не расширена под Exchange' }
-        return New-Stub @{ rangeUpper=17003 }
-    }
-
-    # Объект читается с сервера своего домена: недоступный домен — ошибка
     Assert-StubReachable $Server
-    if ($LDAPFilter -match 'primaryGroupID=(\d+)')
+    if ($Filter -match '^\(objectSid=(.+)\)$')
     {
-        $rid = [int]$Matches[1]
-        foreach ($dn in @($m.Objects.Keys))
-        {
-            $o = $m.Objects[$dn]
-            if ($o.Primary -ne $rid -or (Get-StubDomainOf $dn) -ne $Server) { continue }
-            New-Stub @{ DistinguishedName=$dn; 'msDS-PrincipalName'=$o.Principal; userAccountControl=$o.Uac }
-        }
+        $d = Get-StubDomain $Server
+        if ($d.Priv.ContainsKey($Matches[1])) { New-Stub @{ Dn=$d.Priv[$Matches[1]] } }
         return
     }
-    if ($m.Objects.ContainsKey($Identity))
+    $rid = [int]($Filter -replace '\D')
+    foreach ($dn in @($m.Objects.Keys))
     {
-        $o = $m.Objects[$Identity]
-        $props = @{ objectClass=$o.objectClass; 'msDS-PrincipalName'=$o.Principal; member=$o.member; objectSid=$o.Sid }
-        $props.userAccountControl = $o.Uac
-        return New-Stub $props
+        $o = $m.Objects[$dn]
+        if ($o.Primary -ne $rid -or (Get-StubDomainOf $dn) -ne $Server) { continue }
+        # При поиске по домену AD может не вернуть вычисляемый msDS-PrincipalName: имя собирается из sAMAccountName
+        New-Stub @{ Dn=$dn; 'msDS-PrincipalName'=$null; sAMAccountName=($o.Principal -replace '^.*\\'); userAccountControl=$o.Uac }
     }
-    foreach ($d in $m.Domains.Values)
-    {
-        if ($Identity -ne $d.Dn) { continue }
-        $gpLink = if ($d.Links.ContainsKey($d.Dn)) { $d.Links[$d.Dn] -join '' } else { $null }
-        return New-Stub @{ gPLink=$gpLink; 'ms-DS-MachineAccountQuota'=10 }
-    }
-    throw "Объект $Identity не найден"
 }
 
-#endregion Get-ADObject
+#endregion Поиск в модели
+
+#region LDAP
+
+# Функция возвращает DN раздела конфигурации леса, которому принадлежит сервер
+function Get-StubCfg
+{
+    param([string]$Server)
+    foreach ($name in $StubModel.Forests.Keys)
+    {
+        if ($Server -eq $name -or $Server -like "*.$name") { return 'CN=Configuration,{0}' -f (Get-StubDn $name) }
+    }
+    'CN=Configuration,{0}' -f (Get-StubDn $StubModel.Forest)
+}
+
+# Функция переводит SID из строки в двоичный вид, как его отдаёт LDAP
+function ConvertTo-StubSidBytes
+{
+    param([string]$Sid)
+    $id = [System.Security.Principal.SecurityIdentifier]::new($Sid)
+    $bytes = [byte[]]::new($id.BinaryLength)
+    $id.GetBinaryForm($bytes, 0)
+    , $bytes
+}
+
+# Заглушка Find-DcByDns: в тестах DNS не спрашивается, имя домена остаётся как есть
+function Find-DcByDns
+{
+    param([string]$Domain)
+    @()
+}
+
+# Заглушки ввода учётных данных: в тестах ввода нет никогда, вызов без своей заглушки в проверке — ошибка
+function Get-Credential
+{
+    param([string]$Message)
+    throw 'Get-Credential в тестах: нужна заглушка в проверке'
+}
+
+function Read-AdCredential
+{
+    param([string]$Server)
+    throw 'Read-AdCredential в тестах: нужна заглушка в проверке'
+}
+
+# Заглушка Test-TcpPort: не отвечают недоступные домены и выключенные DC
+function Test-TcpPort
+{
+    param([string]$Server, [int]$Port)
+    $m = $StubModel
+    if (@($m.Unreachable | Where-Object { $Server -eq $_ -or $Server -like "*.$_" }).Count) { return $false }
+    $dc = @($m.Dcs | Where-Object { $_.Host -eq $Server })
+    -not ($dc.Count -and $m.Down -contains $dc[0].Orig)
+}
+
+# Заглушка Resolve-Ipv4: адрес DC из модели
+function Resolve-Ipv4
+{
+    param([string]$HostName)
+    @($StubModel.Dcs | Where-Object { $_.Host -eq $HostName } | ForEach-Object { $_.IP })
+}
+
+# Заглушка Get-LdapRootDse: недоступный домен и выключенный DC не отвечают и по LDAP
+function Get-LdapRootDse
+{
+    param([string]$Server, [hashtable]$Cred)
+    Assert-StubReachable $Server
+    $dc = @($StubModel.Dcs | Where-Object { $_.Host -eq $Server })
+    if ($dc.Count -and $StubModel.Down -contains $dc[0].Orig) { throw "Сервер $Server не отвечает" }
+    $cfg = Get-StubCfg $Server
+    $rootNc = $cfg -replace '^CN=Configuration,'
+    New-Stub @{ Config=$cfg; Schema="CN=Schema,$cfg"; RootNc=$rootNc; DefaultNc=$rootNc; ForestLevel=7 }
+}
+
+# Функция отвечает на чтение одного объекта по LDAP: корни доменов, хозяева операций, служебные объекты
+function Get-StubLdapBase
+{
+    param([string]$Base)
+    $m = $StubModel
+    $ntdsOf =
+    {
+        param($Domain)
+        if ($Domain.Dcs.Count) { Get-StubNtds $Domain.Dcs[0] } else { $null }
+    }
+    $root = $m.Domains[$m.Forest]
+    switch -Wildcard ($Base)
+    {
+        'CN=ms-Exch-Schema*'
+        {
+            if (-not $m.Exchange) { throw 'Схема не расширена под Exchange' }
+            return New-Stub @{ Dn=$Base; rangeUpper=17003 }
+        }
+        'CN=Schema,*'            { return New-Stub @{ Dn=$Base; fSMORoleOwner=(& $ntdsOf $root); objectVersion=88 } }
+        'CN=Directory Service,*' { return New-Stub @{ Dn=$Base; tombstoneLifetime=180 } }
+        'CN=Partitions,*'
+        {
+            $feature = if ($m.RecycleBin) { @("CN=Recycle Bin Feature,CN=Optional Features,$Base") } else { $null }
+            return New-Stub @{ Dn=$Base; fSMORoleOwner=(& $ntdsOf $root); 'msDS-EnabledFeature'=$feature }
+        }
+    }
+    if ($m.Objects.ContainsKey($Base))
+    {
+        $o = $m.Objects[$Base]
+        $sid = if ($o.Sid) { ConvertTo-StubSidBytes $o.Sid } else { $null }
+        $member = if ($o.member.Count) { $o.member } else { $null }
+        $obj = @{ Dn=$Base; objectClass=@('top', $o.objectClass); 'msDS-PrincipalName'=$o.Principal; member=$member }
+        $obj += @{ objectSid=$sid; userAccountControl=$o.Uac }
+        return New-Stub $obj
+    }
+    $d = Get-StubDomain (Get-StubDomainOf $Base)
+    switch -Wildcard ($Base)
+    {
+        'CN=krbtgt,*'      { New-Stub @{ Dn=$Base; pwdLastSet=(Get-Date).AddDays(-200).ToFileTime() } }
+        'CN=RID Manager*'  { New-Stub @{ Dn=$Base; fSMORoleOwner=(& $ntdsOf $d) } }
+        'CN=Infrastructure,*' { New-Stub @{ Dn=$Base; fSMORoleOwner=(& $ntdsOf $d) } }
+        default
+        {
+            $gpLink = if ($d.Links.ContainsKey($d.Dn)) { $d.Links[$d.Dn] -join '' } else { $null }
+            $head = @{ Dn=$Base; 'msDS-Behavior-Version'=7; fSMORoleOwner=(& $ntdsOf $d); gPLink=$gpLink }
+            $head += @{ 'ms-DS-MachineAccountQuota'=10; minPwdLength=12; lockoutThreshold=10; objectSid=(ConvertTo-StubSidBytes $d.Sid) }
+            New-Stub $head
+        }
+    }
+}
+
+# Заглушка Find-LdapEntry: отвечает из модели по фильтру поиска
+function Find-LdapEntry
+{
+    param([string]$Server, [hashtable]$Cred, [string]$Base, [string]$Filter, [string[]]$Props, [string]$Scope)
+    $m = $StubModel
+    Assert-StubReachable $Server
+    if ($Scope -eq 'Base') { return Get-StubLdapBase $Base }
+    $cfg = Get-StubCfg $Server
+    switch -Wildcard ($Filter)
+    {
+        '*systemFlags*'
+        {
+            $names = @($m.Domains.Keys)
+            foreach ($name in $m.Forests.Keys)
+            {
+                if ($cfg -eq ('CN=Configuration,{0}' -f (Get-StubDn $name))) { $names = @($m.Forests[$name]) }
+            }
+            foreach ($name in $names)
+            {
+                $netBios = if ($m.Domains.Contains($name)) { $m.Domains[$name].NetBios } else { ($name -split '\.')[0].ToUpper() }
+                New-Stub @{ Dn="CN=$netBios,$Base"; dnsRoot=$name; nETBIOSName=$netBios; nCName=(Get-StubDn $name) }
+            }
+        }
+        '(objectClass=server)'
+        {
+            foreach ($dc in $m.Dcs)
+            {
+                New-Stub @{ Dn=((Get-StubNtds $dc) -replace '^CN=NTDS Settings,'); dNSHostName=$dc.Host }
+            }
+        }
+        '(objectClass=nTDSDSA)'
+        {
+            foreach ($dc in $m.Dcs)
+            {
+                New-Stub @{ Dn=(Get-StubNtds $dc); options=[int]$dc.GC }
+            }
+        }
+        '*objectCategory=person*'
+        {
+            foreach ($u in (Get-StubDomain $Server).Users)
+            {
+                $uac = 0x200
+                if (-not $u.Enabled) { $uac += 0x2 }
+                if ($u.PasswordNeverExpires) { $uac += 0x10000 }
+                $user = @{ Dn=$u.DistinguishedName; sAMAccountName=$u.SamAccountName; userAccountControl=$uac }
+                $user += @{ lastLogonTimestamp=$u.LastLogonTimestamp; whenCreated=$u.whenCreated; objectSid=(ConvertTo-StubSidBytes $u.SID) }
+                New-Stub $user
+            }
+        }
+        '*objectClass=computer*'
+        {
+            $d = Get-StubDomain $Server
+            foreach ($c in $d.Comps)
+            {
+                if ($c.objectClass -ne 'computer') { continue }
+                $dc = @($d.Dcs | Where-Object { $_.Short -eq $c.Name })
+                $uac = 0x1000
+                if ($dc.Count) { $uac = if ($dc[0].RODC) { 0x4001000 } else { 0x2000 } }
+                if (-not $c.Enabled) { $uac += 0x2 }
+                $pc = @{ Dn=$c.DistinguishedName; name=$c.Name; dNSHostName=('{0}.{1}' -f $c.Name.ToLower(), $d.Name) }
+                $pc += @{ userAccountControl=$uac; lastLogonTimestamp=$c.LastLogonTimestamp; whenCreated=$c.whenCreated }
+                $pc += @{ operatingSystem=$c.OperatingSystem; operatingSystemVersion=$c.OperatingSystemVersion }
+                New-Stub $pc
+            }
+        }
+        '(objectClass=group)'
+        {
+            foreach ($g in (Get-StubDomain $Server).Groups)
+            {
+                New-Stub @{ Dn=$g }
+            }
+        }
+        '(objectClass=groupPolicyContainer)'
+        {
+            foreach ($g in (Get-StubDomain $Server).Gpos)
+            {
+                New-Stub @{ Dn="CN=$($g.Name),$Base"; cn=$g.Name; displayName=$g.displayName; flags=$g.flags; versionNumber=$g.versionNumber; whenChanged=$g.whenChanged }
+            }
+        }
+        '(objectClass=organizationalUnit)'
+        {
+            foreach ($o in Get-StubOu -Server $Server)
+            {
+                New-Stub @{ Dn=$o.DistinguishedName; name=$o.Name; gPLink=$o.gPLink; gPOptions=$o.gPOptions }
+            }
+        }
+        '(objectSid=*'       { Get-StubObject $Server $Filter }
+        '(primaryGroupID=*'  { Get-StubObject $Server $Filter }
+        '(objectClass=crossRef)'
+        {
+            foreach ($ref in Get-StubSearch $Base $Filter)
+            {
+                New-Stub @{ Dn="CN=$($ref.nCName),$Base"; nCName=$ref.nCName; systemFlags=$ref.systemFlags; 'msDS-NC-Replica-Locations'=$ref.'msDS-NC-Replica-Locations' }
+            }
+        }
+        { $_ -match 'pKI|certificationAuthority|msExch|dHCPClass' }
+        {
+            # Сертификаты: один — массив байт, несколько — список массивов, как отдаёт DirectorySearcher
+            foreach ($o in Get-StubSearch $Base $Filter)
+            {
+                $item = @{ Dn=$(if ($o.PSObject.Properties['DistinguishedName']) { $o.DistinguishedName } else { "CN=$($o.Name),$Base" }) }
+                foreach ($prop in $o.PSObject.Properties)
+                {
+                    $item[$prop.Name] = $prop.Value
+                }
+                if ($item['cACertificate'] -and @($item.cACertificate).Count -eq 1) { $item.cACertificate = [byte[]]@($item.cACertificate)[0] }
+                New-Stub $item
+            }
+        }
+        '*mSSMSManagementPoint*'
+        {
+            foreach ($mp in Get-StubSearch $Base '')
+            {
+                New-Stub @{ Dn="CN=SMS-MP,$Base"; mSSMSMPName=$mp.mSSMSMPName; mSSMSSiteCode=$mp.mSSMSSiteCode; mSSMSVersion=$mp.mSSMSVersion }
+            }
+        }
+        '(objectClass=trustedDomain)'
+        {
+            $dirs = @{ Inbound=1; Outbound=2; BiDirectional=3 }
+            foreach ($t in Get-StubTrust -Server $Server)
+            {
+                $trust = @{ Dn="CN=$($t.Target),$Base"; trustPartner=$t.Target; trustDirection=$dirs[$t.Direction]; trustType=2 }
+                $trust.trustAttributes = $t.TrustAttributes + $(if ($t.SelectiveAuthentication) { 0x10 } else { 0 })
+                New-Stub $trust
+            }
+        }
+        '(objectClass=subnet)'
+        {
+            foreach ($net in Get-StubSubnet)
+            {
+                New-Stub @{ Dn="CN=$($net.Name),$Base"; name=$net.Name; siteObject=$net.Site }
+            }
+        }
+        '(objectClass=site)'
+        {
+            foreach ($s in $m.Sites)
+            {
+                New-Stub @{ Dn="CN=$($s.Name),$Base"; name=$s.Name; gPLink=$s.GpLink }
+            }
+        }
+        '(objectClass=siteLink)'
+        {
+            foreach ($l in Get-StubSiteLink)
+            {
+                New-Stub @{ Dn="CN=$($l.Name),$Base"; name=$l.Name; cost=$l.Cost; replInterval=$l.ReplicationFrequencyInMinutes; siteList=$l.SitesIncluded }
+            }
+        }
+        '(objectClass=nTDSConnection)'
+        {
+            foreach ($c in $m.Conns)
+            {
+                New-Stub @{ Dn=('CN={0},{1}' -f (New-StubGuid), (Get-StubNtds $c[1])); fromServer=(Get-StubNtds $c[0]) }
+            }
+        }
+        default { throw "Заглушка LDAP не знает фильтр $Filter" }
+    }
+}
+
+#endregion LDAP

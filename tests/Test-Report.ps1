@@ -2,7 +2,7 @@
     .SYNOPSIS
         Проверка New-ADAtlas.ps1 без живого домена
     .DESCRIPTION
-        Берёт функции прямо из New-ADAtlas.ps1 и подменяет только командлеты AD заглушками из AdStub.ps1.
+        Берёт функции прямо из New-ADAtlas.ps1 и подменяет только обращения к сети заглушками из AdStub.ps1.
         Сбор и отчёт идут настоящим кодом в строгом режиме на двух компаниях: малой и холдинге с типичными
         проблемами. Отчёты сохраняются в tests\out\small и tests\out\holding. Код выхода 1, если хоть одна проверка не прошла.
     .NOTES
@@ -11,7 +11,7 @@
         Автор:          Vibe Coder
         Организация:
         Изменен:        14.12.2026
-        Версия:         1.3.1
+        Версия:         2.0.0
     ===========================================================================
 #>
 
@@ -82,7 +82,7 @@ function Read-Host
 
 #region Загрузка
 
-# Из скрипта берутся все функции и настройки, кроме Main: он требует модуль AD и пишет отчёт
+# Из скрипта берутся все функции и настройки, кроме Main: он ищет DC в сети и пишет отчёт
 $ScriptText  = [System.IO.File]::ReadAllText($ScriptPath)
 $RegionStart = $ScriptText.IndexOf('#region Конфигурация')
 $RegionEnd   = $ScriptText.IndexOf('#region Main')
@@ -118,16 +118,16 @@ Invoke-Check 'Синтаксис New-ADAtlas.ps1' `
 Invoke-Check 'Малая компания: сбор и отчёт' `
 {
     Set-StubForest Small
-    $snap = Get-AdSnapshot -Params @{ Server='alpha.local' } -Cred @{}
+    $snap = Get-AdSnapshot -Server 'alpha.local' -Cred @{}
     Assert-True (@($snap.Domains).Count -eq 1) 'Ожидался один домен'
     Assert-True (@($snap.DCs).Count -eq 3) "Ожидалось 3 DC: $(@($snap.DCs).Count)"
     Assert-True ($snap.RecycleBin -eq $false) 'Корзина AD должна быть выключена'
     Assert-True (@($snap.Ca).Count -eq 1) 'Корневой CA, который сам выдаёт сертификаты, должен быть один'
 
     # Без доверий и с одним доменом выбирать нечего: меню не показывается
-    $scope = Select-ScanScope -Params @{ Server='alpha.local' } -Cred @{} -Domain ''
+    $scope = Select-ScanScope -Server 'alpha.local' -Cred @{} -Domain ''
     Assert-True (-not @($scope.Domains).Count) 'Для одного домена меню не нужно'
-    $titles = @(Get-ScanChoice -Params @{ Server='alpha.local' } -Cred @{} | ForEach-Object -MemberName Title)
+    $titles = @(Get-ScanChoice -Server 'alpha.local' -Cred @{} | ForEach-Object -MemberName Title)
     Assert-True (-not @($titles -like 'Все домены*').Count) "Пункт «Все домены леса» при одном домене: $($titles -join ', ')"
 
     $html = New-SummaryHtml $snap
@@ -158,7 +158,7 @@ Invoke-Check 'Малая компания: сбор и отчёт' `
 Invoke-Check 'Холдинг: сбор' `
 {
     Set-StubForest Big
-    $script:Big = Get-AdSnapshot -Params @{ Server='holding.local' } -Cred @{} 3>$null
+    $script:Big = Get-AdSnapshot -Server 'holding.local' -Cred @{} 3>$null
     $names = @($Big.Domains | ForEach-Object -MemberName Name)
     Assert-True ($names.Count -eq 7) "Ожидалось 7 доменов без недоступного dmz: $($names -join ', ')"
     Assert-True (@($Big.Down) -contains 'eu-dc05.eu.holding.local') 'Недоступный DC не найден'
@@ -199,7 +199,7 @@ Invoke-Check 'Холдинг: сбой посреди сбора домена' `
     # В us.holding.local не читаются доверия, когда пользователи и компьютеры уже прочитаны
     Set-StubForest Big
     $StubModel.NoTrusts = @('us.holding.local')
-    try { $snap = Get-AdSnapshot -Params @{ Server='holding.local' } -Cred @{} 3>$null }
+    try { $snap = Get-AdSnapshot -Server 'holding.local' -Cred @{} 3>$null }
     finally { $StubModel.NoTrusts = @() }
     $names = @($snap.Domains | ForEach-Object -MemberName Name)
     Assert-True ($names -notcontains 'us.holding.local') 'Домен со сбоем попал в таблицу доменов'
@@ -218,7 +218,7 @@ Invoke-Check 'Холдинг: сбой посреди сбора домена' `
 
 Invoke-Check 'Холдинг: один домен' `
 {
-    $eu = Get-AdSnapshot -Params @{ Server='holding.local' } -Cred @{} -Only 'eu.holding.local' 3>$null
+    $eu = Get-AdSnapshot -Server 'holding.local' -Cred @{} -Only 'eu.holding.local' 3>$null
     Assert-True (@($eu.Domains).Count -eq 1) 'Ожидался один домен'
 
     # Реплики разделов считаются только на DC выбранного домена, зон чужих доменов нет
@@ -235,7 +235,7 @@ Invoke-Check 'Холдинг: один домен' `
 
     # Домен не из этого леса — понятная ошибка, а не пустой отчёт
     $msg = ''
-    try { [void](Get-AdSnapshot -Params @{ Server='holding.local' } -Cred @{} -Only 'nope.local' 3>$null) }
+    try { [void](Get-AdSnapshot -Server 'holding.local' -Cred @{} -Only 'nope.local' 3>$null) }
     catch { $msg = "$_" }
     Assert-True ($msg -like '*не найден в лесу*') "Неизвестный домен не дал ошибки: $msg"
 }
@@ -269,35 +269,35 @@ Invoke-Check 'Холдинг: участники групп' `
 
 Invoke-Check 'Холдинг: выбор домена' `
 {
-    $params = @{ Server='holding.local' }
-    $scope = Select-ScanScope -Params $params -Cred @{} -Domain 'eu.holding.local' 3>$null
+    $server = 'holding.local'
+    $scope = Select-ScanScope -Server $server -Cred @{} -Domain 'eu.holding.local' 3>$null
     Assert-True ("$($scope.Domains)" -eq 'eu.holding.local') "-Domain eu.holding.local: $($scope.Domains)"
 
-    $scope = Select-ScanScope -Params $params -Cred @{} -Domain '*'
+    $scope = Select-ScanScope -Server $server -Cred @{} -Domain '*'
     Assert-True (-not @($scope.Domains).Count) '-Domain * должен выбрать весь лес'
 
     # В меню номер домена доверенного леса берётся из того же списка, что видит пользователь
-    $choices = @(Get-ScanChoice -Params $params -Cred @{} 3>$null)
+    $choices = @(Get-ScanChoice -Server $server -Cred @{} 3>$null)
     $index = [array]::IndexOf(@($choices | ForEach-Object -MemberName Title), 'kz.partner.com')
     Assert-True ($index -gt 0) 'В меню нет домена доверенного леса'
     $Answers.Enqueue('x')
     $Answers.Enqueue("$index")
-    $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+    $scope = Select-ScanScope -Server $server -Cred @{} -Domain '' 3>$null 6>$null
     Assert-True ($scope.Server -eq 'kz.partner.com') "Выбран не тот пункт: $($scope.Server)"
 
     # У доверенного леса из двух доменов свой пункт «Все домены леса»: весь лес с его сервера
     $index = [array]::IndexOf(@($choices | ForEach-Object { '{0}/{1}' -f $_.Group, $_.Title }), 'Доверенный лес partner.com/Все домены леса (2)')
     Assert-True ($index -gt 0) 'У доверенного леса partner.com нет пункта «Все домены леса»'
     $Answers.Enqueue("$index")
-    $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+    $scope = Select-ScanScope -Server $server -Cred @{} -Domain '' 3>$null 6>$null
     $ok = $scope.Server -eq 'partner.com' -and -not @($scope.Domains).Count -and $scope.Title -eq 'все домены леса partner.com'
     Assert-True $ok "Весь доверенный лес выбран неверно: $($scope.Title) · $($scope.Server) · $($scope.Domains)"
 }
 
 Invoke-Check 'Холдинг: меню стрелками' `
 {
-    $params = @{ Server='holding.local' }
-    $choices = @(Get-ScanChoice -Params $params -Cred @{} 3>$null)
+    $server = 'holding.local'
+    $choices = @(Get-ScanChoice -Server $server -Cred @{} 3>$null)
     $index = [array]::IndexOf(@($choices | ForEach-Object -MemberName Title), 'kz.partner.com')
     $script:MenuKeys = $true
     try
@@ -307,21 +307,38 @@ Invoke-Check 'Холдинг: меню стрелками' `
         {
             $MenuQueue.Enqueue($k)
         }
-        $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+        $scope = Select-ScanScope -Server $server -Cred @{} -Domain '' 3>$null 6>$null
         Assert-True ($scope.Server -eq 'kz.partner.com') "Стрелками выбран не тот пункт: $($scope.Server)"
 
-        # Стрелка вверх с первого пункта ведёт на последний; Enter на первом — весь лес
+        # Стрелка вверх с первого пункта ведёт на последний — «Выход»; над ним последний домен
         $MenuQueue.Enqueue('UpArrow')
         $MenuQueue.Enqueue('Enter')
-        $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
-        Assert-True ($scope.Title -eq $choices[-1].Title) "Вверх с первого пункта: $($scope.Title)"
+        $scope = Select-ScanScope -Server $server -Cred @{} -Domain '' 3>$null 6>$null
+        Assert-True ($null -eq $scope) "Вверх с первого пункта должен быть «Выход»"
+        foreach ($k in 'UpArrow', 'UpArrow', 'Enter')
+        {
+            $MenuQueue.Enqueue($k)
+        }
+        $scope = Select-ScanScope -Server $server -Cred @{} -Domain '' 3>$null 6>$null
+        Assert-True ($scope.Title -eq $choices[-1].Title) "Над «Выходом» не последний пункт: $($scope.Title)"
+
+        # Повторный выбор: курсор на следующем пункте, готовый пункт отмечен, меню на своём экране с верхнего угла
         $MenuQueue.Enqueue('Enter')
-        $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+        $out = @(Select-ScanScope -Server $server -Cred @{} -Choices $choices -Start 2 -Done @{ 1='10:15' } -Status 'Последний отчёт: x' 3>$null 6>&1)
+        $scope = @($out | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })[0]
+        $frame = ($out | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { "$($_.MessageData)" }) -join ''
+        Assert-True ($scope.Index -eq 2) "Курсор не на следующем пункте: $($scope.Index)"
+        Assert-True ($frame -match '✓ отчёт 10:15') 'Готовый пункт не отмечен'
+        Assert-True ($frame -match 'Последний отчёт: x') 'Нет строки о последнем отчёте'
+        Assert-True ($frame.Contains("$([char]27)[?1049h") -and $frame.Contains("$([char]27)[H")) 'Меню рисуется не на отдельном экране с верхнего угла'
+        Assert-True ($frame -notmatch "$([char]27)\[\d+F") 'Меню перерисовывается сдвигом курсора вверх'
+        $MenuQueue.Enqueue('Enter')
+        $scope = Select-ScanScope -Server $server -Cred @{} -Domain '' 3>$null 6>$null
         Assert-True (-not @($scope.Domains).Count) 'Первый пункт должен выбрать весь лес'
 
         # Esc — выход без сбора
         $MenuQueue.Enqueue('Escape')
-        $scope = Select-ScanScope -Params $params -Cred @{} -Domain '' 3>$null 6>$null
+        $scope = Select-ScanScope -Server $server -Cred @{} -Domain '' 3>$null 6>$null
         Assert-True ($null -eq $scope) 'Esc должен отменить выбор'
     }
     finally
@@ -417,6 +434,134 @@ Invoke-Check 'Холдинг: сайты без соединений между 
     $snap.Conns = @($Big.Conns | Where-Object { $siteOf[$_.From] -eq $siteOf[$_.To] })
     $html = New-SummaryHtml $snap
     Assert-True ($html -match 'нет соединений между DC этих сайтов') 'Нет подсказки о сайтах без соединений'
+}
+
+Invoke-Check 'LDAP: значения атрибутов' `
+{
+    # Значения приходят коллекцией DirectorySearcher; её конструктор внутренний, поэтому она создаётся рефлексией
+    $newValues =
+    {
+        param([object[]]$Values)
+        $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+        $type = [System.DirectoryServices.ResultPropertyValueCollection]
+
+        # Запятая не даёт конвейеру развернуть коллекцию в её элементы
+        , [System.Activator]::CreateInstance($type, $flags, $null, @(, $Values), $null)
+    }
+
+    # Один двоичный атрибут (SID, сертификат) остаётся массивом байт, а не списком чисел
+    $item = [ordered]@{}
+    $bytes = [byte[]](1, 5, 0, 0)
+    Set-LdapValue $item 'objectSid' (& $newValues @(, $bytes))
+    Assert-True ($item.objectSid -is [byte[]] -and $item.objectSid.Length -eq 4) "Массив байт развернулся: $($item.objectSid.GetType().Name)"
+    Set-LdapValue $item 'cACertificate' (& $newValues @($bytes, $bytes))
+    Assert-True (@($item.cACertificate).Count -eq 2 -and $item.cACertificate[0] -is [byte[]]) 'Два сертификата не остались двумя массивами байт'
+    Set-LdapValue $item 'member' (& $newValues @())
+    Assert-True ($null -eq $item.member) 'Пустой атрибут должен быть $null'
+
+    # Привилегированные группы читаются все, в том числе пустые
+    Set-StubForest Small
+    $snap = Get-AdSnapshot -Server 'alpha.local' -Cred @{}
+    $bad = @($snap.Priv | Where-Object { $_.Count -lt 0 } | ForEach-Object -MemberName Group)
+    Assert-True (-not $bad.Count) "Группы не прочитаны: $($bad -join ', ')"
+    $empty = @($snap.Priv | Where-Object { $_.Group -eq 'Server Operators' })
+    Assert-True ($empty.Count -eq 1 -and $empty[0].Count -eq 0) 'Пустая группа Server Operators должна быть с нулём участников'
+}
+
+Invoke-Check 'LDAP: группа больше 1500 участников' `
+{
+    # Результат поиска собирается из настоящих коллекций DirectorySearcher; конструкторы у них внутренние
+    $flags = [System.Reflection.BindingFlags]'NonPublic,Instance'
+    $valueType = [System.DirectoryServices.ResultPropertyValueCollection]
+    $props = [System.Activator]::CreateInstance([System.DirectoryServices.ResultPropertyCollection], $flags, $null, @(), $null)
+    $add = [System.DirectoryServices.ResultPropertyCollection].GetMethod('Add', $flags)
+    $groupDn = 'CN=Big,OU=Groups,DC=alpha,DC=local'
+    $first = [object[]]@(0..1499 | ForEach-Object { "CN=u$_,DC=alpha,DC=local" })
+    [void]$add.Invoke($props, @('distinguishedname', [System.Activator]::CreateInstance($valueType, $flags, $null, @(, [object[]]@($groupDn)), $null)))
+    [void]$add.Invoke($props, @('member;range=0-1499', [System.Activator]::CreateInstance($valueType, $flags, $null, @(, $first), $null)))
+
+    # Остальные порции: 1500–2999 и последняя 3000–3499 с концом *
+    $script:RangeAsked = [System.Collections.Generic.List[string]]::new()
+    function Get-LdapRangePart
+    {
+        param([string]$Server, [hashtable]$Cred, [string]$Dn, [string]$Attr)
+        $RangeAsked.Add($Attr)
+        $from = [int]($Attr -replace '^.*=(\d+)-\*$', '$1')
+        $to = [math]::Min($from + 1499, 3499)
+        $key = if ($to -eq 3499) { "member;range=$from-*" } else { "member;range=$from-$to" }
+        [pscustomobject]@{ Key=$key; Values=@($from..$to | ForEach-Object { "CN=u$_,DC=alpha,DC=local" }) }
+    }
+    $item = ConvertFrom-LdapResult $props @('member') 'alpha.local' @{}
+    Assert-True ($item.Dn -eq $groupDn) "DN группы потерян: $($item.Dn)"
+    Assert-True (@($item.member).Count -eq 3500) "Участников прочитано: $(@($item.member).Count) из 3500"
+    Assert-True (@($item.member | Select-Object -Unique).Count -eq 3500) 'Порции участников повторяются'
+    Assert-True (($RangeAsked -join ',') -eq 'member;range=1500-*,member;range=3000-*') "Порции запрошены неверно: $($RangeAsked -join ',')"
+}
+
+Invoke-Check 'LDAP: запасной порт 636' `
+{
+    # Порт 389 закрыт, 636 открыт: путь идёт на 636 с TLS. Объект DirectoryEntry при создании к серверу не подключается
+    function Test-TcpPort
+    {
+        param([string]$Server, [int]$Port)
+        $Server -eq 'both.local' -or ($Server -eq 'ssl.local' -and $Port -eq 636)
+    }
+    $ssl = [System.DirectoryServices.AuthenticationTypes]::SecureSocketsLayer
+    $entry = New-LdapEntry 'LDAP://ssl.local/DC=ssl,DC=local' @{}
+    Assert-True ($entry.psbase.Path -eq 'LDAP://ssl.local:636/DC=ssl,DC=local') "Путь при закрытом 389: $($entry.psbase.Path)"
+    $sealing = [System.DirectoryServices.AuthenticationTypes]::Sealing
+    Assert-True ($entry.psbase.AuthenticationType -band $ssl) 'При закрытом 389 нет TLS'
+    Assert-True (-not ($entry.psbase.AuthenticationType -band $sealing)) 'Шифрование поверх TLS DC отклонит'
+    $entry = New-LdapEntry 'LDAP://both.local/RootDSE' @{}
+    Assert-True ($entry.psbase.Path -eq 'LDAP://both.local/RootDSE' -and -not ($entry.psbase.AuthenticationType -band $ssl)) "Путь при открытом 389: $($entry.psbase.Path)"
+    Assert-True ($entry.psbase.AuthenticationType -band $sealing) 'На 389 нет подписи и шифрования'
+    # Имя домена заменяется на отвечающий DC из DNS: к имени домена ADSI вне домена не пускает с учётными данными
+    function Find-DcByDns
+    {
+        param([string]$Domain)
+        if ($Domain -eq 'dom.local') { 'none.local', 'both.local' }
+    }
+    $entry = New-LdapEntry 'LDAP://dom.local/DC=dom,DC=local' @{}
+    Assert-True ($entry.psbase.Path -eq 'LDAP://both.local/DC=dom,DC=local') "Имя домена не заменено на DC: $($entry.psbase.Path)"
+    Assert-True ((Get-LdapPort 'none.local') -eq 0) 'Закрытый сервер считается доступным'
+}
+
+Invoke-Check 'Доступ: учётные данные только при отказе' `
+{
+    $script:Asked = 0
+    $script:Typed = 'bad', 'good'
+    function Read-AdCredential
+    {
+        param([string]$Server)
+        $pass = $script:Typed[$script:Asked]
+        $script:Asked++
+        [pscredential]::new('ALPHA\u', (ConvertTo-SecureString -String $pass -AsPlainText -Force))
+    }
+    function Test-AdPassword
+    {
+        param([string]$Server, [pscredential]$Credential)
+        $Credential.GetNetworkCredential().Password -eq 'good'
+    }
+
+    # Данные пришли — без вопросов, учётные данные те же
+    $cred = Request-AdAccess 'holding.local' @{} 3>$null 6>$null
+    Assert-True ($null -ne $cred -and -not $cred.Count -and $Asked -eq 0) "Спросил при доступе: $Asked"
+
+    # Без доступа: неверный пароль — сообщение и новый вопрос, верный — данные и запоминание
+    function Test-AdAccess
+    {
+        param([string]$Server, [hashtable]$Cred)
+        if (-not $Cred.Count) { throw 'The user name or password is incorrect.' }
+    }
+    $out = @(Request-AdAccess 'holding.local' @{} 3>$null 6>&1)
+    $cred = @($out | Where-Object { $_ -is [hashtable] })[0]
+    $text = ($out | Where-Object { $_ -isnot [hashtable] } | ForEach-Object { "$_" }) -join ' | '
+    Assert-True ($Asked -eq 2 -and $cred.Credential.GetNetworkCredential().Password -eq 'good') "Вопросов: $Asked"
+    Assert-True ($text -match 'Неверный логин или пароль') "Нет сообщения о неверном пароле: $text"
+
+    # Другой лес: введённые учётные данные пробуются раньше вопроса
+    $cred = Request-AdAccess 'other.local' @{} 3>$null 6>$null
+    Assert-True ($Asked -eq 2 -and $cred.Count) "Спросил снова при запомненных данных: $Asked"
 }
 
 #endregion Проверки
