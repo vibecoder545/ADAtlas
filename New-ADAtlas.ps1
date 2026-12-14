@@ -17,8 +17,8 @@
         Название:       New-ADAtlas.ps1
         Автор:          Vibe Coder
         Организация:
-        Изменен:        10.12.2026
-        Версия:         1.4.0
+        Изменен:        14.12.2026
+        Версия:         1.4.1
     ===========================================================================
 #>
 
@@ -2045,7 +2045,7 @@ function New-ReplSvg
     {
         param([string]$A, [string]$B)
         $key = @($A, $B | Sort-Object) -join '>'
-        $list = if ($cross.ContainsKey($key)) { $cross[$key] } else { @() }
+        $list = @(if ($cross.ContainsKey($key)) { $cross[$key] })
         $text = if ($list.Count) { $list -join "`n" } else { 'нет соединений между DC этих сайтов' }
         '<title>{0}</title>' -f (Protect-Html ("$A — $B`n$text"))
     }

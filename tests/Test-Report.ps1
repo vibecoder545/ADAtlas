@@ -10,8 +10,8 @@
         Название:       Test-Report.ps1
         Автор:          Vibe Coder
         Организация:
-        Изменен:        10.12.2026
-        Версия:         1.3.0
+        Изменен:        14.12.2026
+        Версия:         1.3.1
     ===========================================================================
 #>
 
@@ -406,6 +406,17 @@ Invoke-Check 'Холдинг: отчёт' `
     Assert-True ($html -match 'class="card osc"><div class="head">.*?</div><div class="note">Всего ОС: [^<]*</div><div class="ou os">') 'Список ОС спрятан или без сводки'
     Assert-True ($html -match 'class="card privc"><div class="head">.*?</div><div class="note">Групп: [^<]*</div><div class="ou priv"') 'Таблица групп спрятана или без сводки'
     Save-TestReport 'holding' $Big $html
+}
+
+Invoke-Check 'Холдинг: сайты без соединений между DC' `
+{
+    # Ветка дерева сайтов без единого соединения между их DC: в строгом режиме подсказка падала на .Count
+    $siteOf = @{}
+    foreach ($dc in $Big.DCs) { $siteOf[$dc.Name] = $dc.Site }
+    $snap = $Big.PSObject.Copy()
+    $snap.Conns = @($Big.Conns | Where-Object { $siteOf[$_.From] -eq $siteOf[$_.To] })
+    $html = New-SummaryHtml $snap
+    Assert-True ($html -match 'нет соединений между DC этих сайтов') 'Нет подсказки о сайтах без соединений'
 }
 
 #endregion Проверки
