@@ -564,6 +564,21 @@ Invoke-Check 'Доступ: учётные данные только при от
     Assert-True ($Asked -eq 2 -and $cred.Count) "Спросил снова при запомненных данных: $Asked"
 }
 
+Invoke-Check 'Отчёт: карточки учёток без списков' `
+{
+    # Все учётки активны: вместо пустой карточки с кнопками — пояснение
+    $snap =
+    [pscustomobject]@{
+        Users = [pscustomobject]@{ Active=10; Stale=0; Disabled=0 }
+        Comps = [pscustomobject]@{ Active=24; Stale=0; Disabled=0 }
+        Lists = [pscustomobject]@{ UsersStale=@(); UsersDisabled=@(); UsersNoExpire=@(); CompsStale=@(); CompsDisabled=@() }
+    }
+    $html = New-AccountCards $snap
+    Assert-True ($html -match 'Неактивных и отключённых нет') 'Нет пояснения в пустой карточке компьютеров'
+    Assert-True ($html -match 'с неистекающим паролем нет') 'Нет пояснения в пустой карточке пользователей'
+    Assert-True ($html -notmatch 'развернуть всё') 'Кнопки «развернуть всё» в карточке без списков'
+}
+
 #endregion Проверки
 
 #region Main

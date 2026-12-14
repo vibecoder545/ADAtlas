@@ -3420,8 +3420,23 @@ function New-AccountCards
         (New-Fold 'Отключены' $lists.CompsDisabled)
     ) -join ''
 
-    $uCard = New-StackCard 'Пользователи' $uParts ($u.Active + $u.Stale + $u.Disabled) ('<div class="folds">{0}</div>' -f $uFolds) 'usrc'
-    $cCard = New-StackCard 'Компьютеры' $cParts ($c.Active + $c.Stale + $c.Disabled) ('<div class="folds">{0}</div>' -f $cFolds) 'cmpc'
+    # Списков нет — вместо пустого места пояснение, кнопки «развернуть всё» не нужны
+    $uClass = 'usrc'
+    $uNote = '<div class="folds">{0}</div>' -f $uFolds
+    if (-not $uFolds)
+    {
+        $uClass = ''
+        $uNote = '<div class="note">Неактивных, отключённых и с неистекающим паролем нет.</div>'
+    }
+    $cClass = 'cmpc'
+    $cNote = '<div class="folds">{0}</div>' -f $cFolds
+    if (-not $cFolds)
+    {
+        $cClass = ''
+        $cNote = '<div class="note">Неактивных и отключённых нет. Компьютеры по ОС — в карточке «ОС включённых компьютеров».</div>'
+    }
+    $uCard = New-StackCard 'Пользователи' $uParts ($u.Active + $u.Stale + $u.Disabled) $uNote $uClass
+    $cCard = New-StackCard 'Компьютеры' $cParts ($c.Active + $c.Stale + $c.Disabled) $cNote $cClass
     '<div class="two">{0}{1}</div>' -f $uCard, $cCard
 }
 

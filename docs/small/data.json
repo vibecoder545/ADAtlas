@@ -613,7 +613,7 @@
                    "Kind":  "issuing",
                    "Subject":  "CN=ALPHA-CA",
                    "Issuer":  "CN=ALPHA-CA",
-                   "Thumb":  "C117DBD04C7F8FBFBEFF5E12F1619CC06E24B501",
+                   "Thumb":  "591359768110353B15DF9517B4FB5D1F691A1BD7",
                    "NotAfter":  "18.10.2033",
                    "Days":  2500,
                    "Templates":  4,
